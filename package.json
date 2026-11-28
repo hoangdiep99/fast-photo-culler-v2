@@ -23,6 +23,12 @@
       "dist/**/*",
       "dist-electron/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "python",
+        "to": "python"
+      }
+    ],
     "win": {
       "icon": "build/icon.ico",
       "target": [

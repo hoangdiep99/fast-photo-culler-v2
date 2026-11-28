@@ -30,6 +30,7 @@ interface HeaderProps {
   updateAvailable?: boolean;
   latestVersion?: string;
   onOpenUpdateModal?: () => void;
+  onOpenInsightStudio?: () => void;
 }
 
 export const Header = React.memo<HeaderProps>(({
@@ -60,6 +61,7 @@ export const Header = React.memo<HeaderProps>(({
   updateAvailable,
   latestVersion,
   onOpenUpdateModal,
+  onOpenInsightStudio,
 }) => {
 
   const percent =
@@ -320,6 +322,18 @@ export const Header = React.memo<HeaderProps>(({
           >
             <Sparkles size={13} className="text-amber-400" />
             <span className="text-[11px] font-mono">Bản mới v{latestVersion}</span>
+          </button>
+        )}
+
+        {/* InsightFace Studio Button */}
+        {onOpenInsightStudio && (
+          <button
+            onClick={onOpenInsightStudio}
+            className="flex items-center gap-1.5 px-2.5 py-1 bg-gradient-to-r from-purple-600/30 via-indigo-600/30 to-blue-600/30 hover:from-purple-600/50 hover:to-blue-600/50 border border-purple-500/40 text-purple-300 rounded-lg text-xs font-bold transition-all shadow-sm"
+            title="InsightFace Studio AI: ArcFace gom cụm nhân vật, bắt mắt nhắm EAR & đo nụ cười (GPU CUDA)"
+          >
+            <Sparkles size={13} className="text-purple-400" />
+            <span className="text-[11px] font-mono hidden md:inline">InsightFace AI</span>
           </button>
         )}
 

@@ -53,6 +53,21 @@ export interface PhotoExif {
   height?: number;
 }
 
+export interface PhotoFaceItem {
+  id?: string;
+  bbox?: number[]; // [x1, y1, x2, y2]
+  gender?: string;
+  age?: number;
+  avg_ear?: number;
+  is_closed_eye?: boolean;
+  smile_score?: number;
+  sharpness?: number;
+  eyeScore?: number;
+  cluster_id?: number;
+  cluster_name?: string;
+  avatar?: string; // base64 data url
+}
+
 export interface PhotoItem {
   id: string;
   filePath: string;
@@ -77,6 +92,10 @@ export interface PhotoItem {
   burstGroupCount?: number;
   burstGroupIndex?: number;
   isBestShot?: boolean;
+  clusterId?: number;
+  clusterName?: string;
+  clusterNames?: string[];
+  faces?: PhotoFaceItem[];
 }
 
 export interface FilterState {
@@ -88,6 +107,7 @@ export interface FilterState {
   rawOnly: boolean;
   aiFilter: AIFilter;
   eyeOpeningThresholdPct?: number; // Default 45%
+  selectedCluster?: string; // Tên cụm khuôn mặt đã chọn (VD: 'Nhân vật 01')
 }
 
 export type ThemeMode = 'dark' | 'light' | 'system';

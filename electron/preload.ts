@@ -75,6 +75,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('updater:progress', handler);
     return () => ipcRenderer.removeListener('updater:progress', handler);
   },
+
+  // 🤖 InsightFace AI Studio (ArcFace + DBSCAN + EAR Blink Detection + Smile Score)
+  saveFolderAICache: (folderOrData: string | any, data?: any) => {
+    if (typeof folderOrData === 'string') {
+      return ipcRenderer.invoke('ai:saveFolderCache', folderOrData, data);
+    }
+    return ipcRenderer.invoke('ai:saveFolderCache', folderOrData?.folderPath || '', folderOrData);
+  },
+  runInsightStudio: (options: { folder: string; cluster?: boolean; copyFiles?: boolean; earThreshold?: number; eps?: number }) =>
+    ipcRenderer.invoke('insight:runStudio', options),
+  stopInsightStudio: () => ipcRenderer.invoke('insight:stopStudio'),
+  onInsightProgress: (callback: (data: any) => void) => {
+    const handler = (_: any, data: any) => callback(data);
+    ipcRenderer.on('insight:progress', handler);
+    return () => ipcRenderer.removeListener('insight:progress', handler);
+  },
+  onInsightComplete: (callback: (data: any) => void) => {
+    const handler = (_: any, data: any) => callback(data);
+    ipcRenderer.on('insight:complete', handler);
+    return () => ipcRenderer.removeListener('insight:complete', handler);
+  },
+  onInsightError: (callback: (data: any) => void) => {
+    const handler = (_: any, data: any) => callback(data);
+    ipcRenderer.on('insight:error', handler);
+    return () => ipcRenderer.removeListener('insight:error', handler);
+  },
 });
 
 

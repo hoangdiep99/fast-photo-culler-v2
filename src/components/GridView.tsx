@@ -74,13 +74,13 @@ const PhotoCard = React.memo(({
   onContextMenu?: (e: React.MouseEvent, photo: PhotoItem, index: number) => void;
 }) => {
 
-  const [previewUrl, setPreviewUrl] = useState<string>('');
-  const [orientation, setOrientation] = useState<number>(1);
+  const [previewUrl, setPreviewUrl] = useState<string>(photo.previewUrl || '');
+  const [orientation, setOrientation] = useState<number>(photo.orientation || 1);
   const [isHovered, setIsHovered] = useState<boolean>(false);
-  const [isVisible, setIsVisible] = useState<boolean>(index < 24); // 24 ảnh đầu tiên hiển thị tức thì
+  const [isVisible, setIsVisible] = useState<boolean>(index < 40); // 40 ảnh đầu tiên hiển thị tức thì
   const cardRef = useRef<HTMLDivElement>(null);
 
-  // 🚀 IntersectionObserver: Chỉ nạp ảnh khi thẻ xuất hiện gần màn hình (loại bỏ 100% xoay tròn chờ đợi)
+  // 🚀 IntersectionObserver: Chỉ nạp ảnh khi thẻ xuất hiện gần màn hình
   useEffect(() => {
     if (isVisible) return;
     const el = cardRef.current;
@@ -93,7 +93,7 @@ const PhotoCard = React.memo(({
           observer.disconnect();
         }
       },
-      { rootMargin: '400px' }
+      { rootMargin: '600px' }
     );
 
     observer.observe(el);
@@ -101,6 +101,10 @@ const PhotoCard = React.memo(({
   }, [isVisible]);
 
   useEffect(() => {
+    if (photo.previewUrl) {
+      if (previewUrl !== photo.previewUrl) setPreviewUrl(photo.previewUrl);
+      return;
+    }
     if (!isVisible) return;
     let isMounted = true;
 
@@ -125,7 +129,7 @@ const PhotoCard = React.memo(({
       }
     });
     return () => { isMounted = false; };
-  }, [photo.filePath, loadPreview, photo.orientation, isVisible]);
+  }, [photo.filePath, loadPreview, photo.orientation, photo.previewUrl, isVisible]);
 
 
 
@@ -232,7 +236,7 @@ const PhotoCard = React.memo(({
               }}
 
               className="object-contain transition-transform duration-300 group-hover:scale-[1.04]"
-              loading="lazy"
+              decoding="async"
             />
           </div>
         ) : (
@@ -341,6 +345,7 @@ const PhotoCard = React.memo(({
   return prevProps.photo.id === nextProps.photo.id &&
          prevProps.index === nextProps.index &&
          prevProps.isSelected === nextProps.isSelected &&
+         prevProps.photo.previewUrl === nextProps.photo.previewUrl &&
          prevProps.photo.isBestShot === nextProps.photo.isBestShot &&
          prevProps.photo.burstGroupId === nextProps.photo.burstGroupId &&
          prevProps.photo.burstGroupCount === nextProps.photo.burstGroupCount &&
@@ -478,19 +483,19 @@ export const GridView: React.FC<GridViewProps> = ({
 
 
 
-  // Tự động nạp toàn bộ danh sách ảnh trong thư mục (Auto-load all photos)
-  const [displayCount, setDisplayCount] = useState<number>(() => photos.length || 500);
+  // Tự động nạp danh sách ảnh theo phân trang mượt mà (Tránh nghẽn DOM khi có 1000 ảnh)
+  const [displayCount, setDisplayCount] = useState<number>(() => Math.min(photos.length, 120));
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setDisplayCount(photos.length);
+    setDisplayCount(Math.min(photos.length, 120));
   }, [photos.length, currentFolder]);
 
   const handleScroll = useCallback(() => {
     const el = containerRef.current;
     if (!el) return;
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 800) {
-      setDisplayCount((prev) => Math.min(photos.length, prev + 300));
+      setDisplayCount((prev) => Math.min(photos.length, prev + 80));
     }
   }, [photos.length]);
 

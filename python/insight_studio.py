@@ -1,0 +1,407 @@
+"""
+Fast Photo Culler AI - InsightFace Studio Engine
+Features:
+1. ArcFace + DBSCAN: Face Clustering & Folder Organization
+2. EAR (Eye Aspect Ratio): Automatic Blink & Closed-Eyes Detection
+3. Smile Measurement: Expression & Best Shot Scoring
+"""
+
+import sys
+import os
+import json
+import argparse
+import time
+import math
+import numpy as np
+import cv2
+import base64
+
+# Suppress ONNX and InsightFace verbose logs
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+
+try:
+    import insightface
+    from insightface.app import FaceAnalysis
+    from sklearn.cluster import DBSCAN
+except ImportError as e:
+    print(json.dumps({"type": "error", "message": f"Thiếu thư viện: {str(e)}"}))
+    sys.exit(1)
+
+SUPPORTED_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.cr2', '.cr3', '.nef', '.arw', '.dng', '.orf', '.rw2'}
+RAW_EXTS = {'.cr2', '.cr3', '.nef', '.arw', '.dng', '.orf', '.rw2'}
+
+def read_image_unicode(filepath):
+    """Đọc ảnh hỗ trợ đường dẫn tiếng Việt có dấu Unicode trên Windows an toàn 100%"""
+    try:
+        with open(filepath, 'rb') as f:
+            bytes_data = bytearray(f.read())
+            arr = np.asarray(bytes_data, dtype=np.uint8)
+            return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+def extract_image_preview(filepath):
+    """Đọc ảnh JPEG thông thường hoặc trích xuất embedded preview từ RAW (hỗ trợ Unicode tiếng Việt)"""
+    ext = os.path.splitext(filepath)[1].lower()
+    
+    # 1. Nếu là file ảnh chuẩn
+    if ext in {'.jpg', '.jpeg', '.png', '.webp', '.bmp'}:
+        img = read_image_unicode(filepath)
+        if img is not None:
+            return img
+
+    # 2. Nếu là file RAW, thử trích xuất preview nhúng hoặc dùng rawpy
+    if ext in RAW_EXTS:
+        try:
+            import rawpy
+            with rawpy.imread(filepath) as raw:
+                try:
+                    thumb = raw.extract_thumb()
+                    if thumb.format == rawpy.ThumbFormat.JPEG:
+                        arr = np.frombuffer(thumb.data, dtype=np.uint8)
+                        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+                        if img is not None:
+                            return img
+                except Exception:
+                    pass
+                # Fallback nhanh: render half size
+                rgb = raw.postprocess(half_size=True, use_camera_wb=True)
+                return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Exception:
+            pass
+            
+    # Fallback cuối cùng
+    return read_image_unicode(filepath)
+
+def calculate_ear(landmarks_68):
+    """
+    Tính Eye Aspect Ratio (EAR) cho cả 2 mắt từ 68 landmark
+    EAR = (||p2 - p6|| + ||p3 - p5||) / (2 * ||p1 - p4||)
+    """
+    pts = np.array(landmarks_68)
+    
+    def single_eye_ear(eye_pts):
+        # p1: 0, p2: 1, p3: 2, p4: 3, p5: 4, p6: 5
+        v1 = np.linalg.norm(eye_pts[1] - eye_pts[5])
+        v2 = np.linalg.norm(eye_pts[2] - eye_pts[4])
+        h = np.linalg.norm(eye_pts[0] - eye_pts[3])
+        if h < 1e-6:
+            return 0.3
+        return float((v1 + v2) / (2.0 * h))
+
+    # Mắt trái: điểm 36 đến 41
+    left_eye = pts[36:42]
+    # Mắt phải: điểm 42 đến 47
+    right_eye = pts[42:48]
+    
+    left_ear = single_eye_ear(left_eye)
+    right_ear = single_eye_ear(right_eye)
+    
+    avg_ear = (left_ear + right_ear) / 2.0
+    return left_ear, right_ear, avg_ear
+
+def calculate_smile_score(landmarks_68):
+    """
+    Đo lường nụ cười từ 68 landmark:
+    - Khoảng cách khóe miệng (48, 54) so với bề rộng mũi (31, 35)
+    - Độ hở môi giữa (51, 57)
+    - Độ nâng khóe môi so với tâm môi
+    """
+    pts = np.array(landmarks_68)
+    
+    mouth_width = np.linalg.norm(pts[48] - pts[54])
+    nose_width = np.linalg.norm(pts[31] - pts[35])
+    if nose_width < 1e-6:
+        nose_width = 1.0
+        
+    mouth_ratio = mouth_width / nose_width
+    
+    # Độ hở môi
+    lip_open = np.linalg.norm(pts[51] - pts[57])
+    lip_open_ratio = lip_open / (mouth_width + 1e-6)
+    
+    # Điểm khóe môi nâng lên
+    corner_y_avg = (pts[48][1] + pts[54][1]) / 2.0
+    center_y = (pts[51][1] + pts[57][1]) / 2.0
+    lift = max(0, float(center_y - corner_y_avg)) / (mouth_width + 1e-6)
+    
+    # Chấm điểm nụ cười từ 0% đến 100%
+    score = 0.0
+    if mouth_ratio > 1.35:
+        score += min(50.0, (mouth_ratio - 1.35) * 80.0)
+    if lip_open_ratio > 0.15:
+        score += min(35.0, (lip_open_ratio - 0.15) * 120.0)
+    if lift > 0.02:
+        score += min(25.0, lift * 150.0)
+        
+    return float(min(100.0, max(0.0, round(score, 1))))
+
+def main():
+    parser = argparse.ArgumentParser(description="Fast Photo Culler AI - InsightFace Studio")
+    parser.add_argument("--config", type=str, default="", help="Đường dẫn file cấu hình JSON UTF-8")
+    parser.add_argument("--folder", type=str, default="", help="Thư mục ảnh cần quét")
+    parser.add_argument("--cluster", action="store_true", help="Gom cụm khuôn mặt vào thư mục riêng (DBSCAN)")
+    parser.add_argument("--copy-files", action="store_true", help="Copy ảnh vào từng thư mục nhân vật")
+    parser.add_argument("--ear-threshold", type=float, default=0.22, help="Ngưỡng phát hiện mắt nhắm (mặc định 0.22)")
+    parser.add_argument("--eps", type=float, default=0.42, help="Ngưỡng khoảng cách DBSCAN (mặc định 0.42)")
+    parser.add_argument("--output-json", type=str, default="", help="Đường dẫn file kết quả JSON")
+    
+    args = parser.parse_args()
+    
+    target_folder = args.folder
+    do_cluster = args.cluster
+    do_copy = args.copy_files
+    ear_thresh = args.ear_threshold
+    eps_val = args.eps
+    
+    # Đọc cấu hình từ JSON nếu có để đảm bảo 100% Unicode tiếng Việt không bao giờ bị lỗi
+    if args.config and os.path.isfile(args.config):
+        try:
+            with open(args.config, 'r', encoding='utf-8') as f:
+                cfg = json.load(f)
+                target_folder = cfg.get("folder", target_folder)
+                do_cluster = cfg.get("cluster", do_cluster)
+                do_copy = cfg.get("copy_files", do_copy)
+                ear_thresh = float(cfg.get("ear_threshold", ear_thresh))
+                eps_val = float(cfg.get("eps", eps_val))
+        except Exception as e:
+            print(json.dumps({"type": "error", "message": f"Lỗi đọc file cấu hình: {str(e)}"}))
+            sys.exit(1)
+            
+    folder_path = os.path.abspath(target_folder)
+    if not os.path.isdir(folder_path):
+        print(json.dumps({"type": "error", "message": f"Thư mục không tồn tại: {folder_path}"}))
+        sys.exit(1)
+        
+    # 1. Lọc danh sách file ảnh
+    all_files = []
+    for fname in os.listdir(folder_path):
+        fpath = os.path.join(folder_path, fname)
+        if os.path.isfile(fpath):
+            ext = os.path.splitext(fname)[1].lower()
+            if ext in SUPPORTED_EXTS:
+                all_files.append((fname, fpath))
+                
+    total_images = len(all_files)
+    if total_images == 0:
+        print(json.dumps({"type": "error", "message": "Không tìm thấy ảnh hợp lệ trong thư mục."}))
+        sys.exit(0)
+        
+    print(json.dumps({
+        "type": "start",
+        "total": total_images,
+        "folder": folder_path
+    }), flush=True)
+
+    # 2. Khởi tạo InsightFace FaceAnalysis buffalo_l với DirectML / CUDA fallback CPU
+    try:
+        app = FaceAnalysis(
+            name='buffalo_l',
+            providers=['DmlExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider']
+        )
+        app.prepare(ctx_id=0, det_size=(640, 640))
+    except Exception as e:
+        print(json.dumps({"type": "error", "message": f"Lỗi khởi tạo InsightFace: {str(e)}"}))
+        sys.exit(1)
+
+    image_results = []
+    face_embeddings = []
+    embedding_to_image_idx = []
+    
+    # 3. Quét từng ảnh
+    closed_eye_count = 0
+    total_faces_detected = 0
+
+    for idx, (fname, fpath) in enumerate(all_files):
+        t_start = time.time()
+        img = extract_image_preview(fpath)
+        
+        detected_faces = []
+        if img is not None:
+            # Resize thông minh xuống ~1080px để tăng tốc độ nhận diện lên gấp 3 lần
+            h, w = img.shape[:2]
+            max_dim = max(h, w)
+            if max_dim > 1080:
+                scale = 1080.0 / max_dim
+                img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+                
+            faces = app.get(img)
+            
+            for face in faces:
+                total_faces_detected += 1
+                bbox = [int(v) for v in face.bbox.tolist()]
+                
+                # Tính EAR nếu có landmark
+                left_ear, right_ear, avg_ear = 0.35, 0.35, 0.35
+                is_closed_eye = False
+                
+                if hasattr(face, 'landmark_3d_68') and face.landmark_3d_68 is not None:
+                    left_ear, right_ear, avg_ear = calculate_ear(face.landmark_3d_68)
+                    if avg_ear < ear_thresh:
+                        is_closed_eye = True
+                elif hasattr(face, 'landmark_2d_106') and face.landmark_2d_106 is not None:
+                    # Dự phòng từ 106 điểm
+                    left_ear, right_ear, avg_ear = calculate_ear(face.landmark_2d_106[:68])
+                    if avg_ear < ear_thresh:
+                        is_closed_eye = True
+                        
+                if is_closed_eye:
+                    closed_eye_count += 1
+                    
+                # Chấm điểm nụ cười
+                smile_score = 0.0
+                if hasattr(face, 'landmark_3d_68') and face.landmark_3d_68 is not None:
+                    smile_score = calculate_smile_score(face.landmark_3d_68)
+
+                # Crop avatar cận cảnh khuôn mặt (120x120) siêu nét trực tiếp từ img trong RAM
+                avatar_b64 = None
+                try:
+                    ih, iw = img.shape[:2]
+                    bx1, by1, bx2, by2 = max(0, bbox[0]), max(0, bbox[1]), min(iw, bbox[2]), min(ih, bbox[3])
+                    pw = int((bx2 - bx1) * 0.25)
+                    ph = int((by2 - by1) * 0.25)
+                    fx1, fy1 = max(0, bx1 - pw), max(0, by1 - ph)
+                    fx2, fy2 = min(iw, bx2 + pw), min(ih, by2 + ph)
+                    fcrop = img[fy1:fy2, fx1:fx2]
+                    if fcrop.size > 0:
+                        fth = cv2.resize(fcrop, (120, 120), interpolation=cv2.INTER_AREA)
+                        _, fbuf = cv2.imencode('.jpg', fth, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+                        avatar_b64 = "data:image/jpeg;base64," + base64.b64encode(fbuf).decode('ascii')
+                except Exception:
+                    pass
+
+                # Chuẩn hóa vector đặc trưng ArcFace
+                norm_embedding = None
+                if face.embedding is not None:
+                    norm = np.linalg.norm(face.embedding)
+                    if norm > 1e-6:
+                        norm_emb = (face.embedding / norm).tolist()
+                        norm_embedding = norm_emb
+                        face_embeddings.append(norm_emb)
+                        embedding_to_image_idx.append((len(image_results), len(detected_faces)))
+                        
+                detected_faces.append({
+                    "bbox": bbox,
+                    "gender": "Nam" if face.gender == 1 else "Nữ",
+                    "age": int(face.age),
+                    "left_ear": round(left_ear, 3),
+                    "right_ear": round(right_ear, 3),
+                    "avg_ear": round(avg_ear, 3),
+                    "is_closed_eye": is_closed_eye,
+                    "smile_score": smile_score,
+                    "avatar": avatar_b64,
+                    "cluster_id": -1,
+                    "cluster_name": "Chưa gom cụm"
+                })
+
+        has_blink = any(f["is_closed_eye"] for f in detected_faces)
+        max_smile = max([f["smile_score"] for f in detected_faces], default=0.0)
+        
+        result_item = {
+            "filename": fname,
+            "filepath": fpath,
+            "face_count": len(detected_faces),
+            "faces": detected_faces,
+            "has_closed_eye": has_blink,
+            "max_smile_score": max_smile,
+            "cluster_id": -1,
+            "cluster_name": "Chưa gom cụm",
+            "cluster_names": []
+        }
+        image_results.append(result_item)
+        
+        proc_time = round((time.time() - t_start) * 1000, 1)
+        
+        # Báo tiến độ về Electron
+        print(json.dumps({
+            "type": "progress",
+            "current": idx + 1,
+            "total": total_images,
+            "filename": fname,
+            "faces_in_image": len(detected_faces),
+            "has_closed_eye": has_blink,
+            "smile_score": max_smile,
+            "ms": proc_time
+        }), flush=True)
+
+    # 4. Gom cụm các khuôn mặt bằng DBSCAN (ArcFace 512-dim Cosine Distance)
+    cluster_summary = {}
+    cluster_avatars = {}
+    if do_cluster and len(face_embeddings) > 0:
+        print(json.dumps({"type": "clustering_start", "total_faces": len(face_embeddings)}), flush=True)
+        
+        X = np.array(face_embeddings)
+        # DBSCAN với metric cosine
+        db = DBSCAN(eps=eps_val, min_samples=1, metric='cosine')
+        labels = db.fit_predict(X)
+        
+        # Gán nhãn cho từng khuôn mặt cụ thể và từng ảnh
+        for emb_idx, label in enumerate(labels):
+            img_idx, face_idx = embedding_to_image_idx[emb_idx]
+            cluster_id = int(label)
+            cluster_name = f"Nhân vật {cluster_id + 1:02d}" if cluster_id != -1 else "Không rõ mặt"
+
+            # Gán nhãn cho khuôn mặt cụ thể trong ảnh
+            if face_idx < len(image_results[img_idx]["faces"]):
+                face_obj = image_results[img_idx]["faces"][face_idx]
+                face_obj["cluster_id"] = cluster_id
+                face_obj["cluster_name"] = cluster_name
+                
+                # Lưu avatar đại diện cho nhân vật nếu chưa có
+                if cluster_name not in cluster_avatars and cluster_name != "Không rõ mặt" and face_obj.get("avatar"):
+                    cluster_avatars[cluster_name] = face_obj["avatar"]
+
+            # Lưu danh sách cụm nhân vật xuất hiện trong ảnh (ảnh đôi/ảnh nhóm)
+            if "cluster_names" not in image_results[img_idx]:
+                image_results[img_idx]["cluster_names"] = []
+            if cluster_name not in image_results[img_idx]["cluster_names"]:
+                image_results[img_idx]["cluster_names"].append(cluster_name)
+
+            # Cụm chính của ảnh (ưu tiên khuôn mặt đầu tiên)
+            if image_results[img_idx]["cluster_id"] == -1:
+                image_results[img_idx]["cluster_id"] = cluster_id
+                image_results[img_idx]["cluster_name"] = cluster_name
+
+        # Thống kê tổng số lượng ảnh của từng nhân vật
+        for item in image_results:
+            c_names = item.get("cluster_names", [])
+            if not c_names:
+                c_names = [item.get("cluster_name", "Chưa gom cụm")]
+            for cn in c_names:
+                if cn != "Không rõ mặt":
+                    cluster_summary[cn] = cluster_summary.get(cn, 0) + 1
+            
+        # 5. KHÔNG copy file vào ổ cứng (chỉ gom cụm ảo hiển thị và lọc trực tiếp trên app)
+        # File gốc trên ổ cứng được giữ nguyên 100%, không bao giờ bị copy hay di chuyển.
+
+        # 5b. Bổ sung avatar crop đại diện cho các cụm nếu còn thiếu
+        for item in image_results:
+            c_name = item.get("cluster_name")
+            if c_name and c_name not in cluster_avatars and c_name != "Không rõ mặt" and item.get("faces"):
+                best_face = max(item["faces"], key=lambda f: (f["bbox"][2] - f["bbox"][0]) * (f["bbox"][3] - f["bbox"][1]))
+                if best_face.get("avatar"):
+                    cluster_avatars[c_name] = best_face["avatar"]
+
+    # 6. Xuất kết quả hoàn thành
+    final_data = {
+        "type": "complete",
+        "total_images": total_images,
+        "total_faces": total_faces_detected,
+        "closed_eye_count": closed_eye_count,
+        "cluster_count": len([k for k in cluster_summary.keys() if k not in ["Không rõ mặt", "Chưa gom cụm"]]),
+        "cluster_summary": cluster_summary,
+        "cluster_avatars": cluster_avatars,
+        "results": image_results
+    }
+    
+    if args.output_json:
+        try:
+            with open(args.output_json, 'w', encoding='utf-8') as f:
+                json.dump(final_data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+            
+    print(json.dumps(final_data), flush=True)
+
+if __name__ == "__main__":
+    main()

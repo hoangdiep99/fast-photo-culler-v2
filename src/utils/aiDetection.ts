@@ -499,3 +499,108 @@ export async function analyzeImageQuality(
     };
   });
 }
+
+export interface DetectedFaceDetail {
+  bbox: number[]; // [x1, y1, x2, y2]
+  normalizedBbox: { x1: number; y1: number; x2: number; y2: number };
+  avatar: string;
+  isBlink: boolean;
+  eyeScore: number;
+  smileScore: number;
+}
+
+/**
+ * Phát hiện tất cả khuôn mặt (tối đa 5 người) trong ảnh và crop ảnh cận cảnh từng người
+ */
+export async function detectFacesWithAvatars(
+  imgElement: HTMLImageElement
+): Promise<DetectedFaceDetail[]> {
+  try {
+    await loadGoogleMediaPipeTaskModel();
+    if (!faceLandmarker) return [];
+
+    let result: any = null;
+    try {
+      result = faceLandmarker.detect(imgElement);
+    } catch {
+      return [];
+    }
+
+    if (!result || !result.faceLandmarks || result.faceLandmarks.length === 0) {
+      return [];
+    }
+
+    const naturalW = imgElement.naturalWidth || imgElement.width || 1000;
+    const naturalH = imgElement.naturalHeight || imgElement.height || 1000;
+    const faces: DetectedFaceDetail[] = [];
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 120;
+    canvas.height = 120;
+    const ctx = canvas.getContext('2d');
+
+    for (let i = 0; i < result.faceLandmarks.length; i++) {
+      const landmarks = result.faceLandmarks[i];
+      const blendshapes = result.faceBlendshapes && result.faceBlendshapes[i]
+        ? result.faceBlendshapes[i].categories
+        : [];
+
+      let minX = 1, maxX = 0, minY = 1, maxY = 0;
+      landmarks.forEach((pt: any) => {
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      });
+
+      const getCategoryScore = (name: string): number => {
+        const item = blendshapes.find((c: any) => c.categoryName === name);
+        return item ? item.score : 0.0;
+      };
+
+      const blinkLeft = getCategoryScore('eyeBlinkLeft');
+      const blinkRight = getCategoryScore('eyeBlinkRight');
+      const avgBlink = (blinkLeft + blinkRight) / 2.0;
+
+      const smileLeft = getCategoryScore('mouthSmileLeft');
+      const smileRight = getCategoryScore('mouthSmileRight');
+      const avgSmile = (smileLeft + smileRight) / 2.0;
+      const smileScore = Math.min(100, Math.max(0, Math.round(avgSmile * 100)));
+
+      const isBlink = avgBlink > 0.55;
+      const eyeScore = Math.min(100, Math.max(10, Math.round((1.0 - avgBlink) * 100)));
+
+      // Crop face thumbnail (120x120) with 25% padding
+      let avatar = '';
+      if (ctx) {
+        ctx.clearRect(0, 0, 120, 120);
+        const pw = (maxX - minX) * 0.25;
+        const ph = (maxY - minY) * 0.25;
+        const x1 = Math.max(0, (minX - pw) * naturalW);
+        const y1 = Math.max(0, (minY - ph) * naturalH);
+        const x2 = Math.min(naturalW, (maxX + pw) * naturalW);
+        const y2 = Math.min(naturalH, (maxY + ph) * naturalH);
+        const sw = x2 - x1;
+        const sh = y2 - y1;
+        if (sw > 0 && sh > 0) {
+          ctx.drawImage(imgElement, x1, y1, sw, sh, 0, 0, 120, 120);
+          avatar = canvas.toDataURL('image/jpeg', 0.85);
+        }
+      }
+
+      faces.push({
+        bbox: [Math.round(minX * naturalW), Math.round(minY * naturalH), Math.round(maxX * naturalW), Math.round(maxY * naturalH)],
+        normalizedBbox: { x1: minX, y1: minY, x2: maxX, y2: maxY },
+        avatar,
+        isBlink,
+        eyeScore,
+        smileScore,
+      });
+    }
+
+    return faces;
+  } catch (err) {
+    console.warn('detectFacesWithAvatars error:', err);
+    return [];
+  }
+}

@@ -64,5 +64,27 @@ interface Window {
     checkForUpdates: () => Promise<any>;
     downloadAndInstallUpdate: (downloadUrl: string) => Promise<{ success: boolean; message?: string; error?: string }>;
     onUpdateDownloadProgress: (callback: (data: { percent: number; downloadedMB: number; totalMB: number; speedMBs: number }) => void) => () => void;
+
+    // InsightFace AI Studio (ArcFace + DBSCAN + EAR Blink Detection + Smile Score)
+    saveFolderAICache?: (folderOrData: string | any, data?: any) => Promise<{ success: boolean; error?: string }>;
+    runInsightStudio: (options: {
+      folder: string;
+      cluster?: boolean;
+      copyFiles?: boolean;
+      earThreshold?: number;
+      eps?: number;
+    }) => Promise<{ success: boolean; data?: any; error?: string }>;
+    stopInsightStudio: () => Promise<{ success: boolean }>;
+    onInsightProgress: (callback: (data: {
+      current: number;
+      total: number;
+      filename: string;
+      faces_in_image: number;
+      has_closed_eye: boolean;
+      smile_score: number;
+      ms: number;
+    }) => void) => () => void;
+    onInsightComplete: (callback: (data: any) => void) => () => void;
+    onInsightError: (callback: (data: any) => void) => () => void;
   };
 }

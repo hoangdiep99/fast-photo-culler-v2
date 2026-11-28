@@ -10,12 +10,14 @@ import { BatchRenameModal } from './components/BatchRenameModal';
 import { ExtractJpgModal } from './components/ExtractJpgModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { UpdateModal } from './components/UpdateModal';
+import { InsightStudioModal } from './components/InsightStudioModal';
 import { ToastContainer, ToastMessage } from './components/Toast';
 import { ContextMenu, ContextMenuPosition } from './components/ContextMenu';
 import { CreateFolderModal } from './components/CreateFolderModal';
 import { FaceZoomPanel } from './components/FaceZoomPanel';
 import { analyzeBurstGroups } from './utils/burstGroupEngine';
 import { loadCustomShortcuts, matchesShortcut, ShortcutDefinition } from './utils/shortcutManager';
+import { Users, RefreshCw } from 'lucide-react';
 
 
 
@@ -43,6 +45,8 @@ const DEFAULT_DRIVES: TreeNode[] = [
   { name: 'Studio (I:)', path: 'I:\\', isDrive: true },
   { name: 'Du lieu anh (J:)', path: 'J:\\', isDrive: true },
 ];
+
+const EMPTY_PHOTOS: PhotoItem[] = [];
 
 export const App: React.FC = () => {
   const [currentFolder, setCurrentFolder] = useState<string | null>(() => {
@@ -73,6 +77,7 @@ export const App: React.FC = () => {
   const [shortcuts, setShortcuts] = useState<ShortcutDefinition[]>(() => loadCustomShortcuts());
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
   const [availableUpdate, setAvailableUpdate] = useState<any | null>(null);
+  const [isInsightStudioOpen, setIsInsightStudioOpen] = useState<boolean>(false);
 
 
   const [rawResolution, setRawResolution] = useState<RawPreviewResolution>('max');
@@ -307,6 +312,104 @@ export const App: React.FC = () => {
 
 
 
+  // 👥 InsightFace AI Face Clusters State
+  const [faceClusters, setFaceClusters] = useState<{ name: string; count: number; avatar?: string }[]>([]);
+
+  const handleClustersFound = useCallback((results: any[], clusterSummary: Record<string, number>, clusterAvatars?: Record<string, string>) => {
+    if (!results || results.length === 0) return;
+    const clusterMap = new Map<string, { clusterId: number; clusterName: string; clusterNames: string[]; faces: any[] }>();
+    for (const r of results) {
+      if (r.filepath) {
+        clusterMap.set(r.filepath.toLowerCase(), {
+          clusterId: r.cluster_id,
+          clusterName: r.cluster_name,
+          clusterNames: r.cluster_names && r.cluster_names.length > 0 ? r.cluster_names : (r.cluster_name ? [r.cluster_name] : []),
+          faces: r.faces || []
+        });
+      }
+    }
+
+    setPhotos((prev) => {
+      return prev.map((item) => {
+        const info = clusterMap.get(item.filePath.toLowerCase());
+        return info ? {
+          ...item,
+          clusterId: info.clusterId,
+          clusterName: info.clusterName,
+          clusterNames: info.clusterNames,
+          faces: info.faces
+        } : item;
+      });
+    });
+
+    const clustersList = Object.entries(clusterSummary)
+      .map(([name, count]) => ({
+        name,
+        count,
+        avatar: clusterAvatars?.[name]
+      }))
+      .sort((a, b) => b.count - a.count);
+    setFaceClusters(clustersList);
+
+    // 💾 Lưu vĩnh viễn AI Cache để lần sau mở lại thư mục nhận diện tức thì 0ms
+    if (currentFolder && (window as any).electronAPI?.saveFolderAICache) {
+      (window as any).electronAPI.saveFolderAICache(currentFolder, {
+        faceClusters: clustersList,
+        clusterSummary,
+        clusterAvatars,
+        results
+      });
+    }
+  }, [currentFolder]);
+
+  // 👥 Global Background State & Listeners for InsightFace Studio AI (Chạy ngầm khi đóng modal / chuyển tab)
+  const [insightBgProgress, setInsightBgProgress] = useState<{
+    isRunning: boolean;
+    current: number;
+    total: number;
+    filename: string;
+    ms: number;
+  }>({
+    isRunning: false,
+    current: 0,
+    total: 0,
+    filename: '',
+    ms: 0,
+  });
+
+  useEffect(() => {
+    if (!window.electronAPI) return;
+
+    const unsubProgress = window.electronAPI.onInsightProgress?.((data) => {
+      setInsightBgProgress({
+        isRunning: true,
+        current: data.current,
+        total: data.total,
+        filename: data.filename,
+        ms: data.ms,
+      });
+    });
+
+    const unsubComplete = window.electronAPI.onInsightComplete?.((data) => {
+      setInsightBgProgress((prev) => ({ ...prev, isRunning: false }));
+      if (data.results && data.results.length > 0) {
+        handleClustersFound(data.results, data.cluster_summary || {}, data.cluster_avatars || {});
+      }
+      addToast('success', `InsightFace AI đã gom thành công ${data.cluster_count} cụm nhân vật (${data.total_images} ảnh)!`);
+    });
+
+    const unsubError = window.electronAPI.onInsightError?.((err) => {
+      setInsightBgProgress((prev) => ({ ...prev, isRunning: false }));
+      addToast('error', `Lỗi InsightFace AI: ${err.message || 'Không thể quét'}`);
+    });
+
+    return () => {
+      unsubProgress?.();
+      unsubComplete?.();
+      unsubError?.();
+    };
+  }, [handleClustersFound, addToast]);
+
   // 🤖 AI Scanning State & Progress (Mặc định chạy khi người dùng bấm, không nghẽn luồng mở thư mục)
   const [isAIScanning, setIsAIScanning] = useState<boolean>(false);
   const [aiScanProgress, setAIScanProgress] = useState<{ processed: number; total: number }>({ processed: 0, total: 0 });
@@ -405,6 +508,7 @@ export const App: React.FC = () => {
 
   // Lọc & Sắp xếp danh sách ảnh theo chuẩn Windows 11
   const filteredPhotos = useMemo(() => {
+    if (photos.length === 0) return EMPTY_PHOTOS;
     const query = filter.searchQuery.trim().toLowerCase();
     const searchTokens = query ? query.split(/[\s,;\r\n]+/).filter(Boolean) : [];
     
@@ -434,6 +538,12 @@ export const App: React.FC = () => {
       if (filter.colorLabel !== 'all' && p.colorLabel !== filter.colorLabel) return false;
       if (filter.hideRejected && p.isRejected) return false;
       if (filter.rawOnly && !p.isRaw) return false;
+      if (filter.selectedCluster && filter.selectedCluster !== 'all') {
+        const matchMulti = p.clusterNames && p.clusterNames.includes(filter.selectedCluster);
+        const matchSingle = p.clusterName === filter.selectedCluster;
+        const matchFaces = p.faces && p.faces.some((f) => f.cluster_name === filter.selectedCluster);
+        if (!matchMulti && !matchSingle && !matchFaces) return false;
+      }
       return true;
     });
 
@@ -492,6 +602,8 @@ export const App: React.FC = () => {
 
   const openFolderByPath = useCallback(async (folderPath: string) => {
     previewQueue.clear();
+    setFaceClusters([]);
+    setFilter((prev) => ({ ...prev, selectedCluster: 'all' }));
     setCurrentFolder(folderPath);
     try { localStorage.setItem(LAST_FOLDER_KEY, folderPath); } catch {}
 
@@ -529,6 +641,7 @@ export const App: React.FC = () => {
               isVideo,
               isDesign,
               fileType: ext.toUpperCase(),
+              orientation: meta.orientation || 1,
 
               rating: meta.rating || 0,
               colorLabel: meta.colorLabel || 'none',
@@ -536,9 +649,18 @@ export const App: React.FC = () => {
               isRejected: !!meta.isRejected,
               dateModified: meta.dateModified,
               aiData: meta.aiData || undefined,
+              faces: meta.faces || undefined,
+              clusterId: meta.clusterId !== undefined ? meta.clusterId : undefined,
+              clusterName: meta.clusterName || undefined,
+              clusterNames: meta.clusterNames || undefined,
             };
 
           });
+
+          // 👥 Khôi phục bộ nhớ đệm AI Face Clusters nếu có
+          if ((res as any).faceClusters && Array.isArray((res as any).faceClusters) && (res as any).faceClusters.length > 0) {
+            setFaceClusters((res as any).faceClusters);
+          }
 
 
           // 🧠 Tự động phân tích nhóm ảnh liên thanh (Burst Shots) & Gợi ý Best Shot 👑
@@ -630,8 +752,8 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (filteredPhotos.length === 0) {
-      setSelectedIndex(0);
-      setSelectedIndices(new Set());
+      setSelectedIndex((prev) => (prev === 0 ? prev : 0));
+      setSelectedIndices((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
 
@@ -639,16 +761,16 @@ export const App: React.FC = () => {
     if (selectedPathRef.current) {
       const foundIdx = filteredPhotos.findIndex((p) => p.filePath === selectedPathRef.current);
       if (foundIdx !== -1) {
-        setSelectedIndex(foundIdx);
-        setSelectedIndices(new Set([foundIdx]));
+        setSelectedIndex((prev) => (prev === foundIdx ? prev : foundIdx));
+        setSelectedIndices((prev) => (prev.size === 1 && prev.has(foundIdx) ? prev : new Set([foundIdx])));
         return;
       }
     }
 
     // 2. Nếu ảnh trước đó không nằm trong bộ lọc mới hoặc selectedIndex vượt quá giới hạn
     if (selectedIndex >= filteredPhotos.length || selectedIndex < 0 || !filteredPhotos[selectedIndex]) {
-      setSelectedIndex(0);
-      setSelectedIndices(new Set([0]));
+      setSelectedIndex((prev) => (prev === 0 ? prev : 0));
+      setSelectedIndices((prev) => (prev.size === 1 && prev.has(0) ? prev : new Set([0])));
       selectedPathRef.current = filteredPhotos[0]?.filePath || null;
     }
   }, [filteredPhotos]);
@@ -1383,6 +1505,7 @@ export const App: React.FC = () => {
         onThemeChange={handleThemeChange}
         isFacePanelOpen={isFacePanelOpen}
         onToggleFacePanel={() => setIsFacePanelOpen((prev) => !prev)}
+        onOpenInsightStudio={() => setIsInsightStudioOpen(true)}
         updateAvailable={!!availableUpdate}
         latestVersion={availableUpdate?.latestVersion}
         onOpenUpdateModal={() => setIsUpdateModalOpen(true)}
@@ -1411,35 +1534,134 @@ export const App: React.FC = () => {
         />
 
         <main className="flex-1 flex overflow-hidden bg-zinc-950">
-          <GridView
-            currentFolder={currentFolder}
-            drives={drives}
-            userFolders={userFolders}
-            subfolders={sortedSubfolders}
+          <div className="flex-1 flex flex-col overflow-hidden">
+            {/* ⏳ THANH TIẾN TRÌNH QUÉT NGẦM INSIGHTFACE AI (CHẠY ẨN KHI ĐÓNG MODAL HOẶC CHUYỂN TAB) */}
+            {insightBgProgress.isRunning && (
+              <div className="h-9 px-3 bg-gradient-to-r from-purple-950 via-indigo-950 to-purple-950 border-b border-purple-500/40 flex items-center justify-between text-xs shadow-md shrink-0 select-none">
+                <div className="flex items-center gap-2 text-purple-200 min-w-0">
+                  <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                  <span className="font-bold text-amber-400 shrink-0">AI InsightFace đang quét ngầm:</span>
+                  <span className="font-mono text-white shrink-0">
+                    {insightBgProgress.current}/{insightBgProgress.total} ảnh ({Math.round((insightBgProgress.current / (insightBgProgress.total || 1)) * 100)}%)
+                  </span>
+                  <span className="text-zinc-400 font-mono text-[11px] truncate max-w-xs hidden sm:inline">
+                    {insightBgProgress.filename}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => setIsInsightStudioOpen(true)}
+                    className="px-2.5 py-0.5 rounded bg-purple-600 hover:bg-purple-500 text-white font-semibold text-[11px] transition-colors cursor-pointer shadow"
+                  >
+                    Mở bảng chi tiết
+                  </button>
+                  <button
+                    onClick={async () => {
+                      if (window.electronAPI?.stopInsightStudio) {
+                        await window.electronAPI.stopInsightStudio();
+                        setInsightBgProgress((prev) => ({ ...prev, isRunning: false }));
+                      }
+                    }}
+                    className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-rose-900/80 text-zinc-300 hover:text-rose-200 text-[11px] transition-colors cursor-pointer"
+                  >
+                    Dừng
+                  </button>
+                </div>
+              </div>
+            )}
 
-            photos={filteredPhotos}
-            selectedIndex={selectedIndex}
-            selectedIndices={selectedIndices}
-            onSelectPhoto={handleSelectPhoto}
-            onDoubleClickPhoto={(idx) => {
-              const clampedIdx = Math.max(0, Math.min(filteredPhotos.length - 1, idx));
-              setSelectedIndex(clampedIdx);
-              setSelectedIndices(new Set([clampedIdx]));
-              setViewMode('viewer');
-            }}
-            onOpenFolder={openFolderByPath}
-            loadPreview={loadPreview}
-            isLoading={isLoading}
-            layoutMode={layoutMode}
-            onLayoutModeChange={setLayoutMode}
-            cardSize={cardSize}
-            onCardSizeChange={setCardSize}
-            sortOptions={sortOptions}
-            onSortOptionsChange={(newSort: Partial<SortOptions>) => setSortOptions((prev: SortOptions) => ({ ...prev, ...newSort }))}
-            favoriteFolders={favoriteFolders}
-            onToggleFavoriteFolder={toggleFavoriteFolder}
-            onContextMenu={handleContextMenuTrigger}
-          />
+            {/* 👤 THANH CHỌN KHUÔN MẶT NHÂN VẬT (INSIGHTFACE CLUSTER SELECTOR) */}
+            {faceClusters.length > 0 && (
+              <div className="h-10 px-3 bg-zinc-900/95 border-b border-purple-500/30 flex items-center gap-2 shrink-0 overflow-x-auto select-none shadow-md">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-purple-400 shrink-0">
+                  <Users size={14} />
+                  <span>Khuôn mặt nhân vật (Chỉ lọc trên App):</span>
+                </div>
+
+                {/* Pill Tất cả */}
+                <button
+                  onClick={() => setFilter((prev) => ({ ...prev, selectedCluster: 'all' }))}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+                    !filter.selectedCluster || filter.selectedCluster === 'all'
+                      ? 'bg-purple-600 text-white shadow-sm shadow-purple-600/30 font-bold'
+                      : 'bg-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700'
+                  }`}
+                >
+                  <span>Tất cả ({photos.length})</span>
+                </button>
+
+                {/* Pills từng nhân vật */}
+                {faceClusters.map((c) => {
+                  const isSelected = filter.selectedCluster === c.name;
+                  return (
+                    <button
+                      key={c.name}
+                      onClick={() => setFilter((prev) => ({ ...prev, selectedCluster: isSelected ? 'all' : c.name }))}
+                      className={`px-2 py-0.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+                        isSelected
+                          ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-md shadow-purple-500/30 border border-purple-400 font-bold'
+                          : 'bg-zinc-800/80 border border-zinc-700/60 text-zinc-300 hover:text-white hover:bg-zinc-800 hover:border-purple-500/50'
+                      }`}
+                    >
+                      {c.avatar ? (
+                        <img src={c.avatar} alt={c.name} className="w-5 h-5 rounded-full object-cover border border-purple-300 shadow-sm shrink-0" />
+                      ) : (
+                        <Users size={12} className={isSelected ? 'text-white' : 'text-purple-400'} />
+                      )}
+                      <span>{c.name}</span>
+                      <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                        isSelected ? 'bg-purple-900 text-purple-200' : 'bg-zinc-900 text-zinc-400'
+                      }`}>
+                        {c.count}
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {/* Nút Xóa lọc nếu đang chọn 1 nhân vật */}
+                {filter.selectedCluster && filter.selectedCluster !== 'all' && (
+                  <button
+                    onClick={() => setFilter((prev) => ({ ...prev, selectedCluster: 'all' }))}
+                    className="ml-auto text-xs text-amber-400 hover:text-amber-300 font-semibold px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 transition-all shrink-0 cursor-pointer"
+                  >
+                    ✕ Hiển thị tất cả ảnh
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-hidden">
+              <GridView
+                currentFolder={currentFolder}
+                drives={drives}
+                userFolders={userFolders}
+                subfolders={sortedSubfolders}
+
+                photos={filteredPhotos}
+                selectedIndex={selectedIndex}
+                selectedIndices={selectedIndices}
+                onSelectPhoto={handleSelectPhoto}
+                onDoubleClickPhoto={(idx) => {
+                  const clampedIdx = Math.max(0, Math.min(filteredPhotos.length - 1, idx));
+                  setSelectedIndex(clampedIdx);
+                  setSelectedIndices(new Set([clampedIdx]));
+                  setViewMode('viewer');
+                }}
+                onOpenFolder={openFolderByPath}
+                loadPreview={loadPreview}
+                isLoading={isLoading}
+                layoutMode={layoutMode}
+                onLayoutModeChange={setLayoutMode}
+                cardSize={cardSize}
+                onCardSizeChange={setCardSize}
+                sortOptions={sortOptions}
+                onSortOptionsChange={(newSort: Partial<SortOptions>) => setSortOptions((prev: SortOptions) => ({ ...prev, ...newSort }))}
+                favoriteFolders={favoriteFolders}
+                onToggleFavoriteFolder={toggleFavoriteFolder}
+                onContextMenu={handleContextMenuTrigger}
+              />
+            </div>
+          </div>
 
           {/* 🤖 Draggable Resize Handle & Selected Photo Preview Panel */}
           {isFacePanelOpen && (
@@ -1457,6 +1679,15 @@ export const App: React.FC = () => {
                 isOpen={isFacePanelOpen}
                 onClose={() => setIsFacePanelOpen(false)}
                 width={facePanelWidth}
+                selectedCluster={filter.selectedCluster}
+                onSelectCluster={(cName: string) =>
+                  setFilter((prev) => ({
+                    ...prev,
+                    selectedCluster: prev.selectedCluster === cName ? 'all' : cName,
+                  }))
+                }
+                faceClusters={faceClusters}
+                onOpenInsightModal={() => setIsInsightStudioOpen(true)}
               />
             </>
           )}
@@ -1639,6 +1870,16 @@ export const App: React.FC = () => {
           }
         />
       )}
+
+      {/* InsightFace Studio AI Modal */}
+      <InsightStudioModal
+        isOpen={isInsightStudioOpen}
+        onClose={() => setIsInsightStudioOpen(false)}
+        currentFolder={currentFolder}
+        onAddToast={(t) => addToast(t.type === 'error' ? 'error' : 'success', t.message)}
+        onClustersFound={handleClustersFound}
+        onSelectCluster={(cName) => setFilter((prev) => ({ ...prev, selectedCluster: cName }))}
+      />
 
       {/* Toast Notifications System */}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

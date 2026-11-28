@@ -36,6 +36,7 @@ try {
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
+import { spawn, ChildProcess } from 'child_process';
 
 import { fileURLToPath, pathToFileURL } from 'url';
 import { extractPreviewFromRaw, extractPsdPreview, getMetadata, isSupportedImage, isDesignFile, isRawFile, parseTiffEmbeddedJpegOffset, getRawFileOrientation, getExifOrientation } from './rawParser';
@@ -441,7 +442,7 @@ function readQuickOrientationSync(filePath: string): number {
   let fd: number | null = null;
   try {
     fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.allocUnsafe(256 * 1024);
+    const buf = Buffer.allocUnsafe(512 * 1024);
     fs.readSync(fd, buf, 0, buf.length, 0);
     if (isRawFile(filePath)) {
       const info = parseTiffEmbeddedJpegOffset(buf);
@@ -457,25 +458,75 @@ function readQuickOrientationSync(filePath: string): number {
   }
 }
 
+  // 🧠 Nạp bộ nhớ đệm AI Face Clusters & Metadata từ .culler_ai_cache.json hoặc app_state.json
+  let folderAiCache: any = null;
+  const localCacheFile = path.join(targetPath, '.culler_ai_cache.json');
+  try {
+    if (fs.existsSync(localCacheFile)) {
+      const rawJson = fs.readFileSync(localCacheFile, 'utf8');
+      folderAiCache = JSON.parse(rawJson);
+    }
+  } catch {}
+
+  if (!folderAiCache && state.folderAICache) {
+    const normTargetPath = fixPath(targetPath).toLowerCase();
+    for (const [k, v] of Object.entries(state.folderAICache)) {
+      if (fixPath(k).toLowerCase() === normTargetPath) {
+        folderAiCache = v;
+        break;
+      }
+    }
+  }
+
+  const aiPhotoMap = new Map<string, any>();
+  if (folderAiCache?.results && Array.isArray(folderAiCache.results)) {
+    for (const r of folderAiCache.results) {
+      if (r.filepath) {
+        aiPhotoMap.set(fixPath(r.filepath).toLowerCase(), {
+          clusterId: r.cluster_id,
+          clusterName: r.cluster_name,
+          clusterNames: r.cluster_names || (r.cluster_name ? [r.cluster_name] : []),
+          faces: r.faces || []
+        });
+      }
+    }
+  }
+
   for (const f of files) {
     const norm = fixPath(f).toLowerCase();
     const existing = metaMap.get(norm) || {};
+    const aiData = aiPhotoMap.get(norm);
     const xmp = readXmpMeta(f);
-    const orientation = existing.orientation || 1; // Default to 1, loaded dynamically by preview worker!
+    let orientation = existing.orientation;
+    if (!orientation) {
+      orientation = readQuickOrientationSync(f);
+    }
     const mtime = fileMtimeMap.get(f) || existing.dateModified || 0;
 
     const merged = {
       ...existing,
-      orientation,
+      orientation: orientation || 1,
       dateModified: mtime ? (typeof mtime === 'number' ? new Date(mtime).toISOString() : mtime) : existing.dateModified,
       rating: xmp?.rating !== undefined ? xmp.rating : (existing.rating || 0),
       colorLabel: xmp?.colorLabel !== undefined ? xmp.colorLabel : (existing.colorLabel || 'none'),
+      faces: aiData?.faces || existing.faces,
+      clusterId: aiData?.clusterId !== undefined ? aiData.clusterId : existing.clusterId,
+      clusterName: aiData?.clusterName || existing.clusterName,
+      clusterNames: aiData?.clusterNames || existing.clusterNames,
     };
 
     photoMeta[f] = merged;
   }
 
-  return { folderPath: targetPath, subfolders, files, photoMeta };
+  return {
+    folderPath: targetPath,
+    subfolders,
+    files,
+    photoMeta,
+    faceClusters: folderAiCache?.faceClusters || [],
+    clusterSummary: folderAiCache?.clusterSummary || {},
+    clusterAvatars: folderAiCache?.clusterAvatars || {}
+  };
 }
 
 
@@ -638,10 +689,18 @@ ipcMain.handle('photo:getPreview', async (_, filePath: string) => {
     const isRaw = isRawFile(targetFile);
     const isDesign = isDesignFile(targetFile);
 
+    // ⚡ Đối với tệp ảnh thông thường (JPG, PNG, WEBP), trả về trực tiếp file URL siêu tốc (0ms latency)
+    if (!isRaw && !isDesign) {
+      return {
+        dataUrl: pathToFileURL(targetFile).href,
+        metadata: { filePath: targetFile, isRaw: false, orientation: 1 }
+      };
+    }
+
     // �    // 🚀 2. Kiểm tra Disk Cache Thumbnail (.jpg) tức thời trước tiên (< 0.001ms)
     const stat = fs.statSync(targetFile);
     const hash = crypto.createHash('md5').update(`${targetFile}_${stat.size}_${stat.mtimeMs}`).digest('hex');
-    const cachedJpegPath = path.join(CACHE_DIR, `${hash}_thumb.jpg`);
+    const cachedJpegPath = path.join(CACHE_DIR, `${hash}_v2_thumb.jpg`);
 
     if (fs.existsSync(cachedJpegPath)) {
       try {
@@ -755,7 +814,7 @@ ipcMain.handle('photo:getBase64Data', async (_, filePath: string) => {
       const stat = fs.statSync(targetFile);
       hash = crypto.createHash('md5').update(`${targetFile}_${stat.size}_${stat.mtimeMs}`).digest('hex');
     } catch {}
-    const cachedFullJpegPath = path.join(CACHE_DIR, `${hash}_full.jpg`);
+    const cachedFullJpegPath = path.join(CACHE_DIR, `${hash}_v2_full.jpg`);
 
     if (fs.existsSync(cachedFullJpegPath)) {
       try {
@@ -1673,6 +1732,246 @@ ipcMain.handle('digikam:readExif', async (_, filePath: string) => {
 
 ipcMain.handle('digikam:writeExif', async (_, { filePath, rating, colorLabel }: { filePath: string; rating?: number; colorLabel?: string }) => {
   return { success: await digikamBinariesManager.writeExifWithDigikam(filePath, rating, colorLabel) };
+});
+
+// 🤖 INSIGHTFACE AI STUDIO (ArcFace + DBSCAN + EAR Blink Detection + Smile Score)
+let insightProcess: ChildProcess | null = null;
+
+function getPythonExecutable(): string {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const candidates = [
+    'C:\\Users\\DiepPC\\AppData\\Local\\Programs\\Python\\Python313\\python.exe',
+    path.join(localAppData, 'Programs', 'Python', 'Python313', 'python.exe'),
+    path.join(localAppData, 'Programs', 'Python', 'Python312', 'python.exe'),
+    path.join(localAppData, 'Programs', 'Python', 'Python311', 'python.exe'),
+    path.join(localAppData, 'Programs', 'Python', 'Python310', 'python.exe'),
+    'C:\\Python313\\python.exe',
+    'C:\\Python312\\python.exe',
+    'C:\\Python311\\python.exe',
+  ];
+
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+
+  try {
+    const pyDir = path.join(localAppData, 'Programs', 'Python');
+    if (fs.existsSync(pyDir)) {
+      const subs = fs.readdirSync(pyDir);
+      for (const s of subs) {
+        const exe = path.join(pyDir, s, 'python.exe');
+        if (fs.existsSync(exe)) return exe;
+      }
+    }
+  } catch {}
+
+  return 'python';
+}
+
+function getInsightScriptPath(): string {
+  const candidates = [
+    path.join(process.resourcesPath, 'python', 'insight_studio.py'),
+    path.join(app.getAppPath(), 'python', 'insight_studio.py'),
+    path.join(app.getAppPath(), '..', 'python', 'insight_studio.py'),
+    path.join(__dirname, '..', 'python', 'insight_studio.py'),
+    path.join('C:\\Users\\DiepPC\\.gemini\\antigravity\\scratch\\fast-photo-culler-v2\\python\\insight_studio.py'),
+  ];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {}
+  }
+  return candidates[0];
+}
+
+ipcMain.handle('insight:runStudio', async (event, options: {
+  folder: string;
+  cluster?: boolean;
+  copyFiles?: boolean;
+  earThreshold?: number;
+  eps?: number;
+}) => {
+  if (insightProcess) {
+    try { insightProcess.kill(); } catch {}
+    insightProcess = null;
+  }
+
+  const scriptPath = getInsightScriptPath();
+  if (!fs.existsSync(scriptPath)) {
+    const errMsg = `Không tìm thấy file python/insight_studio.py tại ${scriptPath}`;
+    console.error('[InsightFace Error]', errMsg);
+    event.sender.send('insight:error', { message: errMsg });
+    return { success: false, error: errMsg };
+  }
+
+  const pythonExe = getPythonExecutable();
+  console.log('[InsightFace] Using Python Executable:', pythonExe);
+  console.log('[InsightFace] Using Script Path:', scriptPath);
+
+  // Tạo file config tạm JSON UTF-8 an toàn 100% cho đường dẫn tiếng Việt
+  const configPath = path.join(app.getPath('temp'), `insight_config_${Date.now()}.json`);
+  try {
+    fs.writeFileSync(configPath, JSON.stringify({
+      folder: options.folder,
+      cluster: Boolean(options.cluster),
+      copy_files: false, // 🔒 Tuyệt đối không copy file trên ổ cứng (chỉ gom cụm ảo trên app)
+      ear_threshold: options.earThreshold ?? 0.22,
+      eps: options.eps ?? 0.42
+    }, null, 2), 'utf-8');
+  } catch (err: any) {
+    console.error('[InsightFace Error writing config]', err);
+  }
+
+  const args = [scriptPath, '--config', configPath];
+
+  return new Promise((resolve) => {
+    try {
+      const pythonDir = path.dirname(pythonExe);
+      insightProcess = spawn(pythonExe, args, {
+        cwd: path.dirname(scriptPath),
+        env: {
+          ...process.env,
+          PYTHONIOENCODING: 'utf-8',
+          PYTHONUTF8: '1',
+          PATH: `${pythonDir};${path.join(pythonDir, 'Scripts')};${process.env.PATH}`
+        }
+      });
+
+      let stdoutData = '';
+      let stderrData = '';
+
+      insightProcess.stdout?.on('data', (chunk) => {
+        const text = chunk.toString('utf-8');
+        stdoutData += text;
+        const lines = text.split('\n');
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+            try {
+              const data = JSON.parse(trimmed);
+              if (data.type === 'progress') {
+                event.sender.send('insight:progress', data);
+              } else if (data.type === 'start') {
+                event.sender.send('insight:progress', {
+                  current: 0,
+                  total: data.total,
+                  filename: 'Bắt đầu quét...',
+                  faces_in_image: 0,
+                  has_closed_eye: false,
+                  smile_score: 0,
+                  ms: 0
+                });
+              } else if (data.type === 'clustering_start') {
+                event.sender.send('insight:clustering_start', data);
+              } else if (data.type === 'complete') {
+                // 💾 Tự động lưu bộ nhớ đệm AI Face Clusters & Metadata tức thời
+                try {
+                  const targetFolder = fixPath(options.folder);
+                  const cacheFile = path.join(targetFolder, '.culler_ai_cache.json');
+                  const clustersList = Object.entries(data.cluster_summary || {})
+                    .map(([name, count]) => ({
+                      name,
+                      count: count as number,
+                      avatar: (data.cluster_avatars || {})[name]
+                    }))
+                    .sort((a, b) => b.count - a.count);
+
+                  const cacheData = {
+                    version: 2,
+                    savedAt: new Date().toISOString(),
+                    folderPath: targetFolder,
+                    clusterCount: data.cluster_count,
+                    clusterSummary: data.cluster_summary || {},
+                    clusterAvatars: data.cluster_avatars || {},
+                    faceClusters: clustersList,
+                    results: data.results || []
+                  };
+                  fs.writeFileSync(cacheFile, JSON.stringify(cacheData, null, 2), 'utf8');
+
+                  // Cập nhật app_state.json
+                  const st = loadAppState();
+                  if (!st.folderAICache) st.folderAICache = {};
+                  st.folderAICache[targetFolder] = cacheData;
+                  saveAppState(st);
+                  console.log(`[InsightFace] ✅ Đã tự động lưu AI Cache vào: ${cacheFile}`);
+                } catch (saveErr: any) {
+                  console.error('[InsightFace] Lỗi lưu cache:', saveErr?.message);
+                }
+
+                event.sender.send('insight:complete', data);
+                resolve({ success: true, data });
+              } else if (data.type === 'error') {
+                event.sender.send('insight:error', data);
+                resolve({ success: false, error: data.message });
+              }
+            } catch {}
+          }
+        }
+      });
+
+      insightProcess.stderr?.on('data', (errChunk) => {
+        const errText = errChunk.toString();
+        stderrData += errText;
+        console.error('[InsightFace Stderr]', errText);
+      });
+
+      insightProcess.on('close', (code) => {
+        insightProcess = null;
+        if (code !== 0 && !stdoutData.includes('"type": "complete"')) {
+          const errMsg = stderrData.trim() || `Tiến trình Python thoát với mã lỗi ${code}`;
+          event.sender.send('insight:error', { message: errMsg });
+          resolve({ success: false, error: errMsg });
+        } else {
+          resolve({ success: true });
+        }
+      });
+
+      insightProcess.on('error', (err) => {
+        insightProcess = null;
+        event.sender.send('insight:error', { message: `Lỗi khởi chạy Python: ${err.message}` });
+        resolve({ success: false, error: err.message });
+      });
+    } catch (err: any) {
+      event.sender.send('insight:error', { message: `Lỗi hệ thống: ${err.message}` });
+      resolve({ success: false, error: err.message });
+    }
+  });
+});
+
+ipcMain.handle('insight:stopStudio', async () => {
+  if (insightProcess) {
+    try { insightProcess.kill(); } catch {}
+    insightProcess = null;
+    return { success: true };
+  }
+  return { success: false };
+});
+
+ipcMain.handle('ai:saveFolderCache', async (_, targetFolder: string, data: any) => {
+  try {
+    const fixedFolder = fixPath(targetFolder);
+    const cacheFile = path.join(fixedFolder, '.culler_ai_cache.json');
+    const cacheData = {
+      version: 2,
+      savedAt: new Date().toISOString(),
+      folderPath: fixedFolder,
+      faceClusters: data.faceClusters || [],
+      clusterSummary: data.clusterSummary || {},
+      clusterAvatars: data.clusterAvatars || {},
+      results: data.results || []
+    };
+    fs.writeFileSync(cacheFile, JSON.stringify(cacheData, null, 2), 'utf8');
+
+    const st = loadAppState();
+    if (!st.folderAICache) st.folderAICache = {};
+    st.folderAICache[fixedFolder] = cacheData;
+    saveAppState(st);
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message };
+  }
 });
 
 

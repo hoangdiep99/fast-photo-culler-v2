@@ -120,14 +120,16 @@ export async function extractTiffIfdPreview(filePath: string): Promise<Extracted
 
         }
 
-        if (jpegOffset > 0 && jpegOffset < stat.size) {
-          const estimatedLength = jpegLength > 10000 ? jpegLength : Math.min(stat.size - jpegOffset, 25 * 1024 * 1024);
+          const maxPreviewLen = 6 * 1024 * 1024; // Embedded JPEG previews are at most 6MB
+          const estimatedLength = jpegLength > 1000 && jpegLength <= maxPreviewLen
+            ? jpegLength
+            : Math.min(stat.size - jpegOffset, maxPreviewLen);
+
           candidates.push({
             offset: jpegOffset,
             length: estimatedLength,
             priority: isJpegInterchangeTag ? 100 : 50,
           });
-        }
 
         dirOffset = dirOffset + numEntries * 12;
         if (dirOffset + 4 <= minimalHeaderSize) {
@@ -149,6 +151,11 @@ export async function extractTiffIfdPreview(filePath: string): Promise<Extracted
 
     for (const cand of candidates) {
       if (cand.offset + 2 > stat.size) continue;
+
+      // ⚡ Fast Check: Chỉ đọc 2 bytes đầu tiên để xác nhận JPEG SOI (0xFF 0xD8), loại trừ ngay lập tức nếu không phải JPEG
+      const soiBuf = Buffer.allocUnsafe(2);
+      await fd.read(soiBuf, 0, 2, cand.offset);
+      if (soiBuf[0] !== 0xff || soiBuf[1] !== 0xd8) continue;
 
       // ⚡ Seek & Read ONLY exact JPEG bytes
       const testLen = Math.min(cand.length, stat.size - cand.offset);
