@@ -1736,38 +1736,50 @@ export const App: React.FC = () => {
           selectedIndices={selectedIndices}
           onSelectPhoto={handleSelectPhoto}
           onNext={() => {
-            if (selectedIndex < filteredPhotos.length - 1) {
-              const nextIdx = selectedIndex + 1;
-              setSelectedIndex(nextIdx);
-              setSelectedIndices(new Set([nextIdx]));
-              scrollPhotoIntoView(nextIdx);
-            }
+            setSelectedIndex((curr) => {
+              if (curr < filteredPhotos.length - 1) {
+                const nextIdx = curr + 1;
+                setSelectedIndices(new Set([nextIdx]));
+                scrollPhotoIntoView(nextIdx);
+                return nextIdx;
+              }
+              return curr;
+            });
           }}
           onPrev={() => {
-            if (selectedIndex > 0) {
-              const prevIdx = selectedIndex - 1;
-              setSelectedIndex(prevIdx);
-              setSelectedIndices(new Set([prevIdx]));
-              scrollPhotoIntoView(prevIdx);
-            }
+            setSelectedIndex((curr) => {
+              if (curr > 0) {
+                const prevIdx = curr - 1;
+                setSelectedIndices(new Set([prevIdx]));
+                scrollPhotoIntoView(prevIdx);
+                return prevIdx;
+              }
+              return curr;
+            });
           }}
           onJumpDown={() => {
             const cols = getGridColumnsCount();
-            if (selectedIndex < filteredPhotos.length - 1) {
-              const nextIdx = Math.min(filteredPhotos.length - 1, selectedIndex + cols);
-              setSelectedIndex(nextIdx);
-              setSelectedIndices(new Set([nextIdx]));
-              scrollPhotoIntoView(nextIdx);
-            }
+            setSelectedIndex((curr) => {
+              if (curr < filteredPhotos.length - 1) {
+                const nextIdx = Math.min(filteredPhotos.length - 1, curr + cols);
+                setSelectedIndices(new Set([nextIdx]));
+                scrollPhotoIntoView(nextIdx);
+                return nextIdx;
+              }
+              return curr;
+            });
           }}
           onJumpUp={() => {
             const cols = getGridColumnsCount();
-            if (selectedIndex > 0) {
-              const prevIdx = Math.max(0, selectedIndex - cols);
-              setSelectedIndex(prevIdx);
-              setSelectedIndices(new Set([prevIdx]));
-              scrollPhotoIntoView(prevIdx);
-            }
+            setSelectedIndex((curr) => {
+              if (curr > 0) {
+                const prevIdx = Math.max(0, curr - cols);
+                setSelectedIndices(new Set([prevIdx]));
+                scrollPhotoIntoView(prevIdx);
+                return prevIdx;
+              }
+              return curr;
+            });
           }}
           onClose={() => setViewMode('grid')}
           onSetRating={(rating) => setRating(rating)}

@@ -98,10 +98,18 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
   const filmstripRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
 
-  // Keyboard shortcuts: L (Lock Zoom), R (Rotate CW), 4 Arrow Keys (Pan when zoomed, Navigate when fit)
+  // Keyboard shortcuts: L (Lock Zoom), R (Rotate CW), 4 Arrow Keys (Pan when zoomed, Navigate when fit), Esc / Enter (Close)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
+
+      // Đóng viewer ngay lập tức khi bấm Escape hoặc Enter
+      if (e.key === 'Escape' || e.code === 'Escape' || e.key === 'Enter' || e.code === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+        return;
+      }
 
       if (e.key === 'l' || e.key === 'L') {
         e.preventDefault();
@@ -109,7 +117,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       } else if (e.key === 'r' || e.key === 'R' || e.code === 'KeyR') {
         e.preventDefault();
         setManualRotation((prev) => (prev + 90) % 360);
-      } else if (e.code === 'ArrowRight' || e.key === 'ArrowRight') {
+      } else if (e.code === 'ArrowRight' || e.key === 'ArrowRight' || e.key === 'Right') {
         e.preventDefault();
         if (zoomScale > 1.05) {
           // Pan ảnh sang phải
@@ -117,7 +125,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         } else {
           onNext();
         }
-      } else if (e.code === 'ArrowLeft' || e.key === 'ArrowLeft') {
+      } else if (e.code === 'ArrowLeft' || e.key === 'ArrowLeft' || e.key === 'Left') {
         e.preventDefault();
         if (zoomScale > 1.05) {
           // Pan ảnh sang trái
@@ -125,7 +133,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         } else {
           onPrev();
         }
-      } else if (e.code === 'ArrowDown' || e.key === 'ArrowDown') {
+      } else if (e.code === 'ArrowDown' || e.key === 'ArrowDown' || e.key === 'Down') {
         e.preventDefault();
         if (zoomScale > 1.05) {
           // Pan ảnh xuống dưới
@@ -133,7 +141,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         } else {
           onNext();
         }
-      } else if (e.code === 'ArrowUp' || e.key === 'ArrowUp') {
+      } else if (e.code === 'ArrowUp' || e.key === 'ArrowUp' || e.key === 'Up') {
         e.preventDefault();
         if (zoomScale > 1.05) {
           // Pan ảnh lên trên
@@ -144,11 +152,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [onNext, onPrev, onJumpDown, onJumpUp, zoomScale]);
+  }, [onNext, onPrev, onClose, zoomScale]);
 
 
 
@@ -177,18 +185,16 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
     // 1. ⚡ Hiển thị NGAY LẬP TỨC (0ms latency!) từ previewUrl hoặc filmstrip
     const immediateUrl = photo.previewUrl || filmstripPreviews[photo.id]?.url || '';
-    if (immediateUrl) {
-      setImageSrc(immediateUrl);
-    } else {
-      // ⚡ Nạp nhanh từ bộ nhớ đệm previewQueue (0.01ms cache hit)
-      loadPreview(photo.filePath).then((res) => {
-        if (!isMounted) return;
-        const url = typeof res === 'string' ? res : res?.url;
-        if (url) {
-          setImageSrc((curr) => curr ? curr : url);
-        }
-      });
-    }
+    setImageSrc(immediateUrl);
+
+    // 2. ⚡ Nạp nhanh từ bộ nhớ đệm previewQueue
+    loadPreview(photo.filePath).then((res) => {
+      if (!isMounted) return;
+      const url = typeof res === 'string' ? res : res?.url;
+      if (url) {
+        setImageSrc(url);
+      }
+    });
 
     // 2. 🎯 Nạp ảnh 4K sắc nét nguyên bản ngầm trong nền và nâng cấp mượt mà
     let preloadTimeoutId: any = null;
@@ -394,8 +400,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
           {/* Top Overlay Controls */}
           <div className="absolute top-3 left-4 right-4 z-30 flex items-center justify-between pointer-events-auto">
             <button
-              onClick={onClose}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-300 text-xs rounded-lg transition-colors border border-zinc-800 font-semibold backdrop-blur"
+              onClick={(e) => {
+                e.stopPropagation();
+                onClose();
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-900/80 hover:bg-zinc-800 text-zinc-300 text-xs rounded-lg transition-colors border border-zinc-800 font-semibold backdrop-blur cursor-pointer"
             >
               <X size={15} />
               <span>Đóng (Esc)</span>
@@ -451,8 +460,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
           {/* Nav Prev */}
           <button
-            onClick={onPrev}
-            className="absolute left-4 z-30 p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 shadow-xl backdrop-blur transition-all active:scale-95"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPrev();
+            }}
+            className="absolute left-4 z-30 p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 shadow-xl backdrop-blur transition-all active:scale-95 cursor-pointer"
             title="Ảnh trước (Mũi tên trái)"
           >
             <ChevronLeft size={24} />
@@ -460,8 +472,11 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
 
           {/* Nav Next */}
           <button
-            onClick={onNext}
-            className="absolute right-4 z-30 p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 shadow-xl backdrop-blur transition-all active:scale-95"
+            onClick={(e) => {
+              e.stopPropagation();
+              onNext();
+            }}
+            className="absolute right-4 z-30 p-3 rounded-full bg-zinc-900/80 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 shadow-xl backdrop-blur transition-all active:scale-95 cursor-pointer"
             title="Ảnh tiếp theo (Mũi tên phải)"
           >
             <ChevronRight size={24} />
