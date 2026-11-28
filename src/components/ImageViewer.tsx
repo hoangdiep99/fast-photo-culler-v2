@@ -7,7 +7,7 @@ import {
 
 
 import { PhotoItem, ColorLabel, PhotoExif } from '../types';
-import { PreviewResult } from '../utils/previewQueue';
+import { PreviewResult, previewQueue } from '../utils/previewQueue';
 import { Histogram } from './Histogram';
 
 
@@ -130,16 +130,16 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
         if (zoomScale > 1.05) {
           // Pan ảnh xuống dưới
           setPanPosition((prev) => ({ ...prev, y: prev.y - (e.shiftKey ? 140 : 70) }));
-        } else if (onJumpDown) {
-          onJumpDown();
+        } else {
+          onNext();
         }
       } else if (e.code === 'ArrowUp' || e.key === 'ArrowUp') {
         e.preventDefault();
         if (zoomScale > 1.05) {
           // Pan ảnh lên trên
           setPanPosition((prev) => ({ ...prev, y: prev.y + (e.shiftKey ? 140 : 70) }));
-        } else if (onJumpUp) {
-          onJumpUp();
+        } else {
+          onPrev();
         }
       }
     };
@@ -162,23 +162,30 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
     }
     setManualRotation(0);
     setExifData(photo.exif);
-    setOrientation(photo.orientation || 1);
+
+    // Xác định EXIF Orientation từ previewQueue cache, filmstrip hoặc photo
+    const cachedOri = previewQueue.getCachedOrientation(photo.filePath) || filmstripPreviews[photo.id]?.orientation || photo.orientation || 1;
+    setOrientation(cachedOri);
+
+    // Luôn truy vấn previewQueue để bảo đảm orientation chuẩn xác nhất
+    previewQueue.load(photo.filePath).then((res) => {
+      if (!isMounted) return;
+      if (res?.orientation && res.orientation > 1) {
+        setOrientation(res.orientation);
+      }
+    });
 
     // 1. ⚡ Hiển thị NGAY LẬP TỨC (0ms latency!) từ previewUrl hoặc filmstrip
     const immediateUrl = photo.previewUrl || filmstripPreviews[photo.id]?.url || '';
     if (immediateUrl) {
       setImageSrc(immediateUrl);
-      const immediateOri = filmstripPreviews[photo.id]?.orientation || photo.orientation || 1;
-      if (immediateOri) setOrientation(immediateOri);
     } else {
       // ⚡ Nạp nhanh từ bộ nhớ đệm previewQueue (0.01ms cache hit)
       loadPreview(photo.filePath).then((res) => {
         if (!isMounted) return;
         const url = typeof res === 'string' ? res : res?.url;
-        const ori = typeof res === 'string' ? photo.orientation || 1 : res?.orientation || photo.orientation || 1;
         if (url) {
           setImageSrc((curr) => curr ? curr : url);
-          if (ori) setOrientation(ori);
         }
       });
     }
@@ -497,7 +504,7 @@ export const ImageViewer: React.FC<ImageViewerProps> = ({
                   src={imageSrc}
                   alt={photo.fileName}
                   draggable={false}
-                  style={{ imageOrientation: 'from-image' }}
+                  style={{ imageOrientation: 'none' }}
                   className="w-full h-full object-contain shadow-2xl rounded-sm"
                 />
 

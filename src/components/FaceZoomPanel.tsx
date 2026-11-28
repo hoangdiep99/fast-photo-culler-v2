@@ -9,10 +9,13 @@ import {
   Users,
   Smile,
   Sparkles,
-  Check
+  Check,
+  RotateCw,
+  RotateCcw
 } from 'lucide-react';
 import { PhotoItem, PhotoFaceItem } from '../types';
 import { detectFacesWithAvatars } from '../utils/aiDetection';
+import { previewQueue } from '../utils/previewQueue';
 
 interface FaceZoomPanelProps {
   photo: PhotoItem | null;
@@ -39,6 +42,19 @@ export const FaceZoomPanel = React.memo<FaceZoomPanelProps>(({
   const [loading, setLoading] = useState<boolean>(false);
   const [detectedFaces, setDetectedFaces] = useState<PhotoFaceItem[]>([]);
   const [detectingFaces, setDetectingFaces] = useState<boolean>(false);
+  const [orientation, setOrientation] = useState<number>(photo?.orientation || 1);
+  const [manualRotation, setManualRotation] = useState<number>(0);
+
+  const getRotationDeg = (ori: number) => {
+    switch (ori) {
+      case 6: return 90;
+      case 3: return 180;
+      case 8: return 270;
+      default: return 0;
+    }
+  };
+
+  const totalRotation = (getRotationDeg(orientation) + manualRotation) % 360;
 
   // Đồng bộ ảnh và khuôn mặt khi đổi photo
   useEffect(() => {
@@ -49,6 +65,18 @@ export const FaceZoomPanel = React.memo<FaceZoomPanelProps>(({
     }
 
     let isMounted = true;
+    setManualRotation(0);
+
+    // Xác định EXIF Orientation từ cache hoặc nạp nhanh qua previewQueue
+    const cachedOri = (photo.filePath ? previewQueue.getCachedOrientation(photo.filePath) : null) || photo.orientation || 1;
+    setOrientation(cachedOri);
+    if (photo.filePath && cachedOri === 1) {
+      previewQueue.load(photo.filePath).then((res) => {
+        if (isMounted && res?.orientation && res.orientation > 1) {
+          setOrientation(res.orientation);
+        }
+      });
+    }
 
     // 1. Nếu ảnh đã có kết quả quét khuôn mặt từ InsightFace thì nạp ngay
     if (photo.faces && photo.faces.length > 0) {
@@ -204,13 +232,29 @@ export const FaceZoomPanel = React.memo<FaceZoomPanelProps>(({
           <ImageIcon className="w-4 h-4 text-amber-400" />
           <span>ẢNH ĐANG CHỌN (ĐỘ PHÂN GIẢI CAO)</span>
         </div>
-        <button
-          onClick={onClose}
-          className="text-zinc-400 hover:text-white text-xs font-mono px-2 py-0.5 rounded hover:bg-zinc-800 transition-colors"
-          title="Đóng bảng xem thử"
-        >
-          ✕
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setManualRotation((prev) => (prev - 90 + 360) % 360)}
+            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+            title="Xoay ngược chiều kim đồng hồ (90°)"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => setManualRotation((prev) => (prev + 90) % 360)}
+            className="p-1 rounded text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
+            title="Xoay theo chiều kim đồng hồ (90°)"
+          >
+            <RotateCw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={onClose}
+            className="text-zinc-400 hover:text-white text-xs font-mono px-2 py-0.5 rounded hover:bg-zinc-800 transition-colors ml-1"
+            title="Đóng bảng xem thử"
+          >
+            ✕
+          </button>
+        </div>
       </div>
 
       {/* Content Area */}
@@ -230,8 +274,11 @@ export const FaceZoomPanel = React.memo<FaceZoomPanelProps>(({
                 alt={photo.fileName}
                 crossOrigin="anonymous"
                 onLoad={handleImageLoaded}
-                style={{ imageOrientation: 'from-image' }}
-                className="w-full h-full object-contain"
+                style={{
+                  imageOrientation: 'none',
+                  transform: totalRotation ? `rotate(${totalRotation}deg) scale(${totalRotation % 180 !== 0 ? 0.75 : 1})` : 'none',
+                }}
+                className="w-full h-full object-contain transition-transform duration-200"
               />
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 text-zinc-500">

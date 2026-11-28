@@ -21,6 +21,14 @@ class PreviewQueue {
   private activeCount = 0;
   private cache = new Map<string, PreviewResult>();
 
+  public getCached(filePath: string): PreviewResult | undefined {
+    return this.cache.get(filePath);
+  }
+
+  public getCachedOrientation(filePath: string): number | undefined {
+    return this.cache.get(filePath)?.orientation;
+  }
+
   public load(filePath: string, isPriority = true): Promise<PreviewResult> {
     // 🚀 Cache hit: LRU update + trả về tức thì (0ms)
     if (this.cache.has(filePath)) {

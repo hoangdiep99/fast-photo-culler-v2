@@ -713,7 +713,19 @@ export const App: React.FC = () => {
   };
 
   const loadPreview = useCallback(async (filePath: string): Promise<PreviewResult | string> => {
-    return previewQueue.load(filePath);
+    const res = await previewQueue.load(filePath);
+    if (res && typeof res !== 'string' && res.orientation && res.orientation > 1) {
+      setPhotos((prev) => {
+        const idx = prev.findIndex((p) => p.filePath === filePath);
+        if (idx !== -1 && prev[idx].orientation !== res.orientation) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], orientation: res.orientation };
+          return next;
+        }
+        return prev;
+      });
+    }
+    return res;
   }, []);
 
   // Multi-select photo handler (Click, Ctrl+Click, Shift+Click)
@@ -1231,10 +1243,10 @@ export const App: React.FC = () => {
 
   // Tự động cuộn ảnh được chọn vào khung nhìn
   const scrollPhotoIntoView = useCallback((idx: number) => {
-    requestAnimationFrame(() => {
+    setTimeout(() => {
       const el = document.querySelector(`[data-photo-index="${idx}"]`);
       el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    });
+    }, 30);
   }, []);
 
   // Phím tắt bàn phím (Tự động hỗ trợ tùy biến theo cấu hình của người dùng)
@@ -1341,12 +1353,26 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Khi đang xem ở chế độ toàn màn hình (ImageViewer), để ImageViewer tự xử lý điều hướng phím mũi tên và pan ảnh
+      if (viewMode === 'viewer') {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setViewMode('grid');
+          return;
+        }
+        if (checkAction('next_photo') || checkAction('prev_photo') || checkAction('down_photo') || checkAction('up_photo')) {
+          return;
+        }
+      }
+
       // Navigation: Sang phải (Next)
       if (checkAction('next_photo')) {
         e.preventDefault();
         setSelectedIndex((prev) => {
-          const nextIdx = Math.min(filteredPhotos.length - 1, prev + 1);
+          const base = prev < 0 ? -1 : prev;
+          const nextIdx = Math.min(filteredPhotos.length - 1, base + 1);
           setSelectedIndices(new Set([nextIdx]));
+          setIsFacePanelOpen(true);
           scrollPhotoIntoView(nextIdx);
           return nextIdx;
         });
@@ -1357,8 +1383,10 @@ export const App: React.FC = () => {
       if (checkAction('prev_photo')) {
         e.preventDefault();
         setSelectedIndex((prev) => {
-          const nextIdx = Math.max(0, prev - 1);
+          const base = prev <= 0 ? 0 : prev;
+          const nextIdx = Math.max(0, base - 1);
           setSelectedIndices(new Set([nextIdx]));
+          setIsFacePanelOpen(true);
           scrollPhotoIntoView(nextIdx);
           return nextIdx;
         });
@@ -1370,8 +1398,10 @@ export const App: React.FC = () => {
         e.preventDefault();
         const cols = getGridColumnsCount();
         setSelectedIndex((prev) => {
-          const nextIdx = Math.min(filteredPhotos.length - 1, prev + cols);
+          const base = prev < 0 ? 0 : prev;
+          const nextIdx = Math.min(filteredPhotos.length - 1, base + cols);
           setSelectedIndices(new Set([nextIdx]));
+          setIsFacePanelOpen(true);
           scrollPhotoIntoView(nextIdx);
           return nextIdx;
         });
@@ -1383,8 +1413,10 @@ export const App: React.FC = () => {
         e.preventDefault();
         const cols = getGridColumnsCount();
         setSelectedIndex((prev) => {
-          const nextIdx = Math.max(0, prev - cols);
+          const base = prev < 0 ? 0 : prev;
+          const nextIdx = Math.max(0, base - cols);
           setSelectedIndices(new Set([nextIdx]));
+          setIsFacePanelOpen(true);
           scrollPhotoIntoView(nextIdx);
           return nextIdx;
         });

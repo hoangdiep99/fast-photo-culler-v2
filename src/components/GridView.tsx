@@ -38,6 +38,11 @@ interface GridViewProps {
 export function getGridColumnsCount(): number {
   const container = document.getElementById('photos-grid-container');
   if (!container) return 5;
+  try {
+    const style = window.getComputedStyle(container);
+    const cols = style.gridTemplateColumns.split(' ').filter(Boolean).length;
+    if (cols > 0) return cols;
+  } catch {}
   const cards = container.querySelectorAll<HTMLElement>('[data-photo-card="true"]');
   if (cards.length >= 2) {
     const firstTop = cards[0].offsetTop;
@@ -490,6 +495,12 @@ export const GridView: React.FC<GridViewProps> = ({
   useEffect(() => {
     setDisplayCount(Math.min(photos.length, 120));
   }, [photos.length, currentFolder]);
+
+  useEffect(() => {
+    if (selectedIndex >= 0 && selectedIndex >= displayCount) {
+      setDisplayCount((prev) => Math.min(photos.length, Math.max(prev + 40, selectedIndex + 40)));
+    }
+  }, [selectedIndex, displayCount, photos.length]);
 
   const handleScroll = useCallback(() => {
     const el = containerRef.current;
