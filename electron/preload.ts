@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getDrivesAndUserFolders: () => ipcRenderer.invoke('fs:getDrivesAndUserFolders'),
   readSubfolders: (dirPath: string) => ipcRenderer.invoke('fs:readSubfolders', dirPath),
   getPhotoPreview: (filePath: string) => ipcRenderer.invoke('photo:getPreview', filePath),
+  getAiThumbnail: (filePath: string) => ipcRenderer.invoke('photo:getAiThumbnail', filePath),
   getBase64Data: (filePath: string) => ipcRenderer.invoke('photo:getBase64Data', filePath),
   getPhotoExif: (filePath: string) => ipcRenderer.invoke('photo:getExif', filePath),
 
@@ -83,7 +84,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }
     return ipcRenderer.invoke('ai:saveFolderCache', folderOrData?.folderPath || '', folderOrData);
   },
-  runInsightStudio: (options: { folder: string; cluster?: boolean; copyFiles?: boolean; earThreshold?: number; eps?: number }) =>
+  runInsightStudio: (options: { folder: string; cluster?: boolean; copyFiles?: boolean; earThreshold?: number; eps?: number; modelPack?: 'buffalo_s' | 'buffalo_l'; detSize?: number }) =>
     ipcRenderer.invoke('insight:runStudio', options),
   stopInsightStudio: () => ipcRenderer.invoke('insight:stopStudio'),
   onInsightProgress: (callback: (data: any) => void) => {

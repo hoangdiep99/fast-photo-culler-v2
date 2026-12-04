@@ -15,9 +15,15 @@ async function loadGoogleMediaPipeTaskModel(): Promise<void> {
 
   modelLoadingPromise = (async () => {
     try {
-      const filesetResolver = await FilesetResolver.forVisionTasks(
-        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
-      );
+      let filesetResolver;
+      try {
+        // ⚡ Tải WASM offline ngay từ đĩa cứng (0ms latency, không nghẽn CDN)
+        filesetResolver = await FilesetResolver.forVisionTasks('./wasm');
+      } catch {
+        filesetResolver = await FilesetResolver.forVisionTasks(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm'
+        );
+      }
 
       faceLandmarker = await FaceLandmarker.createFromOptions(filesetResolver, {
         baseOptions: {
@@ -29,7 +35,7 @@ async function loadGoogleMediaPipeTaskModel(): Promise<void> {
         numFaces: 5,
       });
 
-      console.log('✅ Official Google MediaPipe face_landmarker.task (478 3D Mesh + Blendshapes) Loaded!');
+      console.log('✅ Official Google MediaPipe face_landmarker.task (Local WASM + GPU) Loaded!');
     } catch (e) {
       console.warn('Failed to load Google MediaPipe face_landmarker.task:', e);
     }

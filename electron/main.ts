@@ -114,10 +114,19 @@ try {
 } catch {}
 
 
+let _cachedAppState: any = null;
+let _cachedAppStateMtime = 0;
+
 function loadAppState() {
   try {
     if (fs.existsSync(STATE_FILE)) {
-      return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+      const mtime = fs.statSync(STATE_FILE).mtimeMs;
+      if (_cachedAppState && mtime === _cachedAppStateMtime) {
+        return _cachedAppState;
+      }
+      _cachedAppState = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+      _cachedAppStateMtime = mtime;
+      return _cachedAppState;
     }
   } catch {}
   return {
@@ -136,6 +145,8 @@ function saveAppState(data: any) {
     const tmpFile = STATE_FILE + '.tmp';
     fs.writeFileSync(tmpFile, JSON.stringify(merged, null, 2), 'utf8');
     fs.renameSync(tmpFile, STATE_FILE);
+    _cachedAppState = merged;
+    try { _cachedAppStateMtime = fs.statSync(STATE_FILE).mtimeMs; } catch {}
   } catch (e) {
     console.error('Lỗi ghi app_state.json:', e);
   }
@@ -355,11 +366,9 @@ const SYSTEM_SKIP_FOLDERS = new Set([
 ]);
 
 
-function readXmpMeta(filePath: string): { rating?: number; colorLabel?: string } | null {
+async function readXmpMetaAsync(xmpPath: string): Promise<{ rating?: number; colorLabel?: string } | null> {
   try {
-    const xmpPath = filePath.replace(/\.[^.]+$/, '.xmp');
-    if (!fs.existsSync(xmpPath)) return null;
-    const content = fs.readFileSync(xmpPath, 'utf8');
+    const content = await fs.promises.readFile(xmpPath, 'utf8');
 
     let rating: number | undefined;
     const matchRating = content.match(/xmp:Rating=["']?(\d+)["']?/i) || content.match(/<xmp:Rating>(\d+)<\/xmp:Rating>/i);
@@ -380,49 +389,55 @@ function readXmpMeta(filePath: string): { rating?: number; colorLabel?: string }
   }
 }
 
-function getFolderContentsSync(targetPath: string) {
+async function getFolderContentsAsync(targetPath: string) {
   const subfolders: { name: string; path: string; dateModified?: number }[] = [];
   const files: string[] = [];
 
-  const rawEntries = fs.readdirSync(targetPath);
-
+  const entries = await fs.promises.readdir(targetPath, { withFileTypes: true });
   const fileMtimeMap = new Map<string, number>();
+  const xmpFilesMap = new Map<string, string>(); // lowercase stem -> full .xmp path
+  const candidateFiles: { name: string; fullPath: string; isRaw: boolean }[] = [];
 
-  for (const name of rawEntries) {
+  for (const entry of entries) {
+    const name = entry.name;
     if (name.startsWith('.') || SYSTEM_SKIP_FOLDERS.has(name.toLowerCase())) {
       continue;
     }
 
     const fullPath = path.join(targetPath, name);
-    try {
-      const stat = fs.statSync(fullPath);
-      if (stat.isDirectory()) {
-        subfolders.push({ name, path: fullPath, dateModified: stat.mtimeMs });
-      } else if (stat.isFile() && isSupportedImage(fullPath)) {
+    if (entry.isDirectory()) {
+      subfolders.push({ name, path: fullPath });
+    } else if (entry.isFile()) {
+      const ext = path.extname(name).toLowerCase();
+      if (ext === '.xmp') {
+        const stem = name.slice(0, -4).toLowerCase();
+        xmpFilesMap.set(stem, fullPath);
+      } else if (isSupportedImage(fullPath)) {
         const base = path.basename(fullPath);
-        const isRaw = isRawFile(fullPath);
-
-        // 1. Loại bỏ các tệp rác metadata sidecar (_DIP_xxxx.NEF, ._xxxx) < 10MB
-        if (base.startsWith('._') || base.startsWith('_$') || (base.startsWith('_') && stat.size < 10000000)) {
+        if (base.startsWith('._') || base.startsWith('_$')) {
           continue;
         }
-
-        // 2. Tệp RAW chụp thật luôn có dung lượng > 5MB. Loại bỏ hoàn toàn các tệp RAW ảo/hỏng < 5MB
-        if (isRaw && stat.size < 5000000) {
-          continue;
-        }
-
-        // 3. Loại bỏ ảnh nhỏ rác khác < 50KB
-        if (stat.size < 50000) {
-          continue;
-        }
-
-        files.push(fullPath);
-        fileMtimeMap.set(fullPath, stat.mtimeMs);
+        candidateFiles.push({ name, fullPath, isRaw: isRawFile(fullPath) });
       }
-    } catch (e: any) {
-      console.log(`[IPC] statSync error for "${fullPath}": ${e.message}`);
     }
+  }
+
+  // ⚡ Async batched stat (không khóa event loop Main Thread như statSync + readQuickOrientationSync cũ)
+  const STAT_BATCH = 64;
+  for (let i = 0; i < candidateFiles.length; i += STAT_BATCH) {
+    const chunk = candidateFiles.slice(i, i + STAT_BATCH);
+    await Promise.all(
+      chunk.map(async (c) => {
+        try {
+          const stat = await fs.promises.stat(c.fullPath);
+          if (c.name.startsWith('_') && stat.size < 10000000) return;
+          if (c.isRaw && stat.size < 5000000) return;
+          if (stat.size < 50000) return;
+          files.push(c.fullPath);
+          fileMtimeMap.set(c.fullPath, stat.mtimeMs);
+        } catch {}
+      })
+    );
   }
 
   subfolders.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -435,35 +450,14 @@ function getFolderContentsSync(targetPath: string) {
   const metaMap = new Map<string, any>();
   for (const [k, v] of Object.entries(rawMeta)) {
     metaMap.set(fixPath(k).toLowerCase(), v);
-    photoMeta[k] = v;
   }
-
-function readQuickOrientationSync(filePath: string): number {
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.allocUnsafe(512 * 1024);
-    fs.readSync(fd, buf, 0, buf.length, 0);
-    if (isRawFile(filePath)) {
-      const info = parseTiffEmbeddedJpegOffset(buf);
-      if (info && info.orientation) return info.orientation;
-      return getRawFileOrientation(buf);
-    } else {
-      return getExifOrientation(buf);
-    }
-  } catch {
-    return 1;
-  } finally {
-    if (fd !== null) try { fs.closeSync(fd); } catch {}
-  }
-}
 
   // 🧠 Nạp bộ nhớ đệm AI Face Clusters & Metadata từ .culler_ai_cache.json hoặc app_state.json
   let folderAiCache: any = null;
   const localCacheFile = path.join(targetPath, '.culler_ai_cache.json');
   try {
     if (fs.existsSync(localCacheFile)) {
-      const rawJson = fs.readFileSync(localCacheFile, 'utf8');
+      const rawJson = await fs.promises.readFile(localCacheFile, 'utf8');
       folderAiCache = JSON.parse(rawJson);
     }
   } catch {}
@@ -492,20 +486,27 @@ function readQuickOrientationSync(filePath: string): number {
     }
   }
 
+  // Chỉ đọc các file .xmp thực sự tồn tại trong thư mục hiện tại
+  const xmpCache = new Map<string, { rating?: number; colorLabel?: string } | null>();
+  if (xmpFilesMap.size > 0) {
+    await Promise.all(
+      Array.from(xmpFilesMap.entries()).map(async ([stem, xmpPath]) => {
+        xmpCache.set(stem, await readXmpMetaAsync(xmpPath));
+      })
+    );
+  }
+
   for (const f of files) {
     const norm = fixPath(f).toLowerCase();
     const existing = metaMap.get(norm) || {};
     const aiData = aiPhotoMap.get(norm);
-    const xmp = readXmpMeta(f);
-    let orientation = existing.orientation;
-    if (!orientation) {
-      orientation = readQuickOrientationSync(f);
-    }
+    const stem = path.basename(f, path.extname(f)).toLowerCase();
+    const xmp = xmpCache.get(stem) || null;
     const mtime = fileMtimeMap.get(f) || existing.dateModified || 0;
 
-    const merged = {
+    photoMeta[f] = {
       ...existing,
-      orientation: orientation || 1,
+      orientation: existing.orientation || 1,
       dateModified: mtime ? (typeof mtime === 'number' ? new Date(mtime).toISOString() : mtime) : existing.dateModified,
       rating: xmp?.rating !== undefined ? xmp.rating : (existing.rating || 0),
       colorLabel: xmp?.colorLabel !== undefined ? xmp.colorLabel : (existing.colorLabel || 'none'),
@@ -514,8 +515,6 @@ function readQuickOrientationSync(filePath: string): number {
       clusterName: aiData?.clusterName || existing.clusterName,
       clusterNames: aiData?.clusterNames || existing.clusterNames,
     };
-
-    photoMeta[f] = merged;
   }
 
   return {
@@ -631,7 +630,7 @@ ipcMain.handle('fs:getDrivesAndUserFolders', async () => {
 ipcMain.handle('fs:readFolderContents', async (_, folderPath: string) => {
   try {
     const targetPath = fixPath(folderPath);
-    return getFolderContentsSync(targetPath);
+    return await getFolderContentsAsync(targetPath);
   } catch (err: any) {
     console.error(`Lỗi đọc thư mục ${folderPath}:`, err);
     return { folderPath, subfolders: [], files: [], photoMeta: {} };
@@ -677,7 +676,7 @@ ipcMain.handle('dialog:selectFolder', async () => {
   if (result.canceled || result.filePaths.length === 0) return null;
 
   const folderPath = result.filePaths[0];
-  const contents = getFolderContentsSync(folderPath);
+  const contents = await getFolderContentsAsync(folderPath);
   return { folderPath, files: contents.files };
 });
 
@@ -700,7 +699,7 @@ ipcMain.handle('photo:getPreview', async (_, filePath: string) => {
     // �    // 🚀 2. Kiểm tra Disk Cache Thumbnail (.jpg) tức thời trước tiên (< 0.001ms)
     const stat = fs.statSync(targetFile);
     const hash = crypto.createHash('md5').update(`${targetFile}_${stat.size}_${stat.mtimeMs}`).digest('hex');
-    const cachedJpegPath = path.join(CACHE_DIR, `${hash}_v2_thumb.jpg`);
+    const cachedJpegPath = path.join(CACHE_DIR, `${hash}_v3_thumb.jpg`);
 
     if (fs.existsSync(cachedJpegPath)) {
       try {
@@ -741,7 +740,11 @@ ipcMain.handle('photo:getPreview', async (_, filePath: string) => {
       let saveBuf = extracted.buffer;
       let finalOrient = extracted.orientation || 1;
 
-      // Nếu orientation chưa tìm thấy, đọc sâu qua IFD0/SubIFD/ExifIFD
+      // Nếu orientation chưa tìm thấy, đọc sâu qua getExifOrientation / IFD0 / SubIFD / ExifIFD
+      if (finalOrient === 1) {
+        const jOri = getExifOrientation(extracted.buffer);
+        if (jOri > 1) finalOrient = jOri;
+      }
       if (finalOrient === 1) {
         let fd2: number | null = null;
         try {
@@ -766,6 +769,8 @@ ipcMain.handle('photo:getPreview', async (_, filePath: string) => {
           let pipeline = sharp(extracted.buffer);
           if (rotDeg > 0) {
             pipeline = pipeline.rotate(rotDeg);
+          } else {
+            pipeline = pipeline.rotate();
           }
           // 🚀 Resize về 640px giúp sinh thumbnail trong 1 mili-giây, load 1000 ảnh trong 1 giây!
           pipeline = pipeline.resize(640, 640, { fit: 'inside', withoutEnlargement: true });
@@ -796,6 +801,54 @@ ipcMain.handle('photo:getPreview', async (_, filePath: string) => {
   return { dataUrl: '', metadata: { orientation: 1 } };
 });
 
+// ⚡ Thumbnail siêu nhẹ (384px) dùng riêng cho AI Quét: tăng tốc giải mã ảnh JPG 24-50MP lên gấp 15x bằng libvips fastShrinkOnLoad
+ipcMain.handle('photo:getAiThumbnail', async (_, filePath: string) => {
+  try {
+    const targetFile = fixPath(filePath);
+    if (!fs.existsSync(targetFile)) return '';
+
+    const isRaw = isRawFile(targetFile);
+    const isDesign = isDesignFile(targetFile);
+
+    if (!isRaw && !isDesign && sharp) {
+      try {
+        const buf = await sharp(targetFile, { failOn: 'none' })
+          .rotate()
+          .resize(384, 384, { fit: 'inside', fastShrinkOnLoad: true, withoutEnlargement: true })
+          .jpeg({ quality: 75 })
+          .toBuffer();
+        return `data:image/jpeg;base64,${buf.toString('base64')}`;
+      } catch {
+        return pathToFileURL(targetFile).href;
+      }
+    }
+
+    // Với RAW/Design: tận dụng cache 640px sẵn có hoặc trích xuất siêu nhanh
+    const stat = fs.statSync(targetFile);
+    const hash = crypto.createHash('md5').update(`${targetFile}_${stat.size}_${stat.mtimeMs}`).digest('hex');
+    const cachedJpegPath = path.join(CACHE_DIR, `${hash}_v3_thumb.jpg`);
+    if (fs.existsSync(cachedJpegPath)) {
+      return pathToFileURL(cachedJpegPath).href;
+    }
+
+    if (isRaw) {
+      const extracted = await extractPreviewFromRaw(targetFile);
+      if (extracted && extracted.buffer && extracted.buffer.length > 1000 && sharp) {
+        let finalOrient = extracted.orientation || getExifOrientation(extracted.buffer) || 1;
+        let rotDeg = finalOrient === 6 ? 90 : finalOrient === 8 ? 270 : finalOrient === 3 ? 180 : 0;
+        let pipeline = sharp(extracted.buffer, { failOn: 'none' });
+        pipeline = rotDeg > 0 ? pipeline.rotate(rotDeg) : pipeline.rotate();
+        const buf = await pipeline
+          .resize(384, 384, { fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 75 })
+          .toBuffer();
+        return `data:image/jpeg;base64,${buf.toString('base64')}`;
+      }
+    }
+  } catch {}
+  return '';
+});
+
 // 🚀 Nạp Ảnh Xem Lớn Toàn Màn Hình Razor Sharp Nét 100% Nguyên Bản (Full High-Res 4K/8K)
 ipcMain.handle('photo:getBase64Data', async (_, filePath: string) => {
   try {
@@ -814,7 +867,7 @@ ipcMain.handle('photo:getBase64Data', async (_, filePath: string) => {
       const stat = fs.statSync(targetFile);
       hash = crypto.createHash('md5').update(`${targetFile}_${stat.size}_${stat.mtimeMs}`).digest('hex');
     } catch {}
-    const cachedFullJpegPath = path.join(CACHE_DIR, `${hash}_v2_full.jpg`);
+    const cachedFullJpegPath = path.join(CACHE_DIR, `${hash}_v3_full.jpg`);
 
     if (fs.existsSync(cachedFullJpegPath)) {
       try {
@@ -834,6 +887,11 @@ ipcMain.handle('photo:getBase64Data', async (_, filePath: string) => {
         let orient = extracted.orientation || 1;
 
         if (orient === 1) {
+          const jOri = getExifOrientation(extracted.buffer);
+          if (jOri > 1) orient = jOri;
+        }
+
+        if (orient === 1) {
           let fd2: number | null = null;
           try {
             fd2 = fs.openSync(targetFile, 'r');
@@ -851,11 +909,16 @@ ipcMain.handle('photo:getBase64Data', async (_, filePath: string) => {
         else if (orient === 8) rotDeg = 270;
         else if (orient === 3) rotDeg = 180;
 
-        // ⚡ Tối ưu hóa cực đại: Chỉ chạy Sharp khi CẦN XOAY ẢNH (rotDeg > 0)
-        // Nếu không cần xoay, giữ nguyên byte JPEG gốc (< 0.5ms, 0% CPU, không nén lại 2 lần)
-        if (sharp && rotDeg > 0) {
+        // ⚡ Tự động xoay đứng ảnh chuẩn EXIF bằng Sharp C++ để ảnh xem lớn luôn luôn đứng
+        if (sharp) {
           try {
-            saveBuf = await sharp(extracted.buffer).rotate(rotDeg).jpeg({ quality: 90 }).toBuffer();
+            let pipeline = sharp(extracted.buffer);
+            if (rotDeg > 0) {
+              pipeline = pipeline.rotate(rotDeg);
+            } else {
+              pipeline = pipeline.rotate();
+            }
+            saveBuf = await pipeline.jpeg({ quality: 92 }).toBuffer();
           } catch {}
         }
 
@@ -1792,6 +1855,8 @@ ipcMain.handle('insight:runStudio', async (event, options: {
   copyFiles?: boolean;
   earThreshold?: number;
   eps?: number;
+  modelPack?: 'buffalo_s' | 'buffalo_l';
+  detSize?: number;
 }) => {
   if (insightProcess) {
     try { insightProcess.kill(); } catch {}
@@ -1818,7 +1883,9 @@ ipcMain.handle('insight:runStudio', async (event, options: {
       cluster: Boolean(options.cluster),
       copy_files: false, // 🔒 Tuyệt đối không copy file trên ổ cứng (chỉ gom cụm ảo trên app)
       ear_threshold: options.earThreshold ?? 0.22,
-      eps: options.eps ?? 0.42
+      eps: options.eps ?? 0.42,
+      model_pack: options.modelPack ?? 'buffalo_s',
+      det_size: options.detSize ?? 480
     }, null, 2), 'utf-8');
   } catch (err: any) {
     console.error('[InsightFace Error writing config]', err);

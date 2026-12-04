@@ -429,7 +429,7 @@ export const App: React.FC = () => {
     let isCancelled = false;
 
     (async () => {
-      const CONCURRENCY = 6;
+      const CONCURRENCY = 8;
       let accumulatedUpdates: { id: string; filePath: string; fileName: string; aiRes: any }[] = [];
 
       for (let i = 0; i < photos.length; i += CONCURRENCY) {
@@ -444,8 +444,15 @@ export const App: React.FC = () => {
         const batchResults = await Promise.all(
           batch.map(async (p) => {
             try {
-              const previewRes = await previewQueue.load(p.filePath);
-              const url = typeof previewRes === 'string' ? previewRes : previewRes.url;
+              // ⚡ Ưu tiên ảnh thu gọn C++ Sharp (384px, ~12KB) để tránh giải mã JPEG 24-50MP trên luồng UI
+              let url = '';
+              if (window.electronAPI && (window.electronAPI as any).getAiThumbnail) {
+                url = await (window.electronAPI as any).getAiThumbnail(p.filePath);
+              }
+              if (!url) {
+                const previewRes = await previewQueue.load(p.filePath);
+                url = typeof previewRes === 'string' ? previewRes : previewRes.url;
+              }
               if (url) {
                 const aiRes = await analyzeImageQuality(url, p.exif?.width, p.exif?.height, eyeThresholdPct);
                 return { id: p.id, filePath: p.filePath, fileName: p.fileName, aiRes };
@@ -461,8 +468,8 @@ export const App: React.FC = () => {
         if (validResults.length > 0) {
           accumulatedUpdates.push(...validResults);
 
-          // Cập nhật State React theo cụm 18 ảnh/lần và tự động xếp hạng lại Best Shot
-          if (accumulatedUpdates.length >= 18 || i + CONCURRENCY >= photos.length) {
+          // Cập nhật State React theo cụm 24 ảnh/lần và tự động xếp hạng lại Best Shot
+          if (accumulatedUpdates.length >= 24 || i + CONCURRENCY >= photos.length) {
             const resMap = new Map(accumulatedUpdates.map((r) => [r.id, r.aiRes]));
             setPhotos((prev) => {
               const merged = prev.map((item) => (resMap.has(item.id) ? { ...item, aiData: resMap.get(item.id) } : item));

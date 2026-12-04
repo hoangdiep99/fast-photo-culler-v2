@@ -13,6 +13,7 @@ interface Window {
     getDrivesAndUserFolders: () => Promise<any>;
     readSubfolders: (dirPath: string) => Promise<any[]>;
     getPhotoPreview: (filePath: string) => Promise<any>;
+    getAiThumbnail: (filePath: string) => Promise<string>;
     getBase64Data: (filePath: string) => Promise<string | null>;
     copySelectedPhotos: (filePaths: string[], targetDir: string, move: boolean) => Promise<any>;
     openFolderPicker: () => Promise<string | null>;
@@ -73,6 +74,8 @@ interface Window {
       copyFiles?: boolean;
       earThreshold?: number;
       eps?: number;
+      modelPack?: 'buffalo_s' | 'buffalo_l';
+      detSize?: number;
     }) => Promise<{ success: boolean; data?: any; error?: string }>;
     stopInsightStudio: () => Promise<{ success: boolean }>;
     onInsightProgress: (callback: (data: {

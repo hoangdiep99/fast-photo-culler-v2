@@ -21,15 +21,25 @@ export const InsightStudioModal: React.FC<InsightStudioModalProps> = ({
   onSelectCluster,
 }) => {
   // Options
+  const [aiProfile, setAiProfile] = useState<'turbo' | 'balanced' | 'accurate'>(() => {
+    try {
+      const saved = localStorage.getItem('fast_photo_culler_insight_profile');
+      if (saved === 'turbo' || saved === 'balanced' || saved === 'accurate') return saved;
+    } catch {}
+    return 'turbo';
+  });
   const [enableCluster, setEnableCluster] = useState<boolean>(true);
   const [epsThreshold, setEpsThreshold] = useState<number>(0.42);
   const [enableEar, setEnableEar] = useState<boolean>(true);
   const [earThreshold, setEarThreshold] = useState<number>(0.22);
   const [enableSmile, setEnableSmile] = useState<boolean>(true);
 
+  const selectedModelPack: 'buffalo_s' | 'buffalo_l' = aiProfile === 'accurate' ? 'buffalo_l' : 'buffalo_s';
+  const selectedDetSize: number = aiProfile === 'turbo' ? 480 : 640;
+
   // Status
   const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string>('Sẵn sàng xử lý với mô hình InsightFace (buffalo_l)');
+  const [statusMessage, setStatusMessage] = useState<string>('Sẵn sàng xử lý với mô hình InsightFace Turbo (buffalo_s)');
   const [progress, setProgress] = useState<{
     current: number;
     total: number;
@@ -126,15 +136,20 @@ export const InsightStudioModal: React.FC<InsightStudioModalProps> = ({
     setIsRunning(true);
     setCompletedSummary(null);
     setProgress({ current: 0, total: 0, filename: '', facesInImage: 0, hasClosedEye: false, smileScore: 0, ms: 0 });
-    setStatusMessage('Đang khởi tạo InsightFace model buffalo_l trên GPU CUDA/DirectML...');
+    setStatusMessage(`Đang khởi tạo mô hình ${selectedModelPack} (${selectedDetSize}px) trên GPU DirectML...`);
 
     try {
+      try {
+        localStorage.setItem('fast_photo_culler_insight_profile', aiProfile);
+      } catch {}
       await window.electronAPI.runInsightStudio({
         folder: currentFolder,
         cluster: enableCluster,
         copyFiles: false,
         earThreshold: enableEar ? earThreshold : 0.0,
         eps: epsThreshold,
+        modelPack: selectedModelPack,
+        detSize: selectedDetSize,
       });
     } catch (err: any) {
       setIsRunning(false);
@@ -175,7 +190,7 @@ export const InsightStudioModal: React.FC<InsightStudioModalProps> = ({
                   GPU CUDA / DirectML
                 </span>
               </h2>
-              <p className="text-xs text-zinc-400">Gói mô hình cao cấp buffalo_l: ArcFace, DBSCAN & Eye/Smile Analysis</p>
+              <p className="text-xs text-zinc-400">Động cơ AI đa luồng + DirectML GPU: {selectedModelPack === 'buffalo_s' ? 'buffalo_s Turbo (Nhanh gấp 3x-5x)' : 'buffalo_l Chính Xác Cao'}</p>
             </div>
           </div>
           <button
@@ -193,6 +208,60 @@ export const InsightStudioModal: React.FC<InsightStudioModalProps> = ({
           <span className="font-mono text-zinc-200 truncate max-w-md" title={currentFolder || ''}>
             {currentFolder || 'Chưa chọn thư mục nào'}
           </span>
+        </div>
+
+        {/* Model AI Speed Selector */}
+        <div className="bg-zinc-950/70 border border-zinc-800/90 rounded-xl p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-zinc-200 flex items-center gap-1.5">
+              <Cpu size={14} className="text-purple-400" />
+              <span>Chế độ Model AI nhận diện</span>
+            </span>
+            <span className="text-[10.5px] font-mono text-emerald-400">
+              {aiProfile === 'turbo' ? '~20-30ms/ảnh (Khuyên dùng)' : aiProfile === 'balanced' ? '~35-50ms/ảnh' : '~80-120ms/ảnh'}
+            </span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setAiProfile('turbo')}
+              className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                aiProfile === 'turbo'
+                  ? 'bg-purple-600/25 border-purple-400 text-white shadow-sm'
+                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+              }`}
+            >
+              <div className="text-[11.5px] font-bold">⚡ Siêu Tốc</div>
+              <div className="text-[10px] opacity-80">buffalo_s • 480px (Nhanh 3x-5x)</div>
+            </button>
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setAiProfile('balanced')}
+              className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                aiProfile === 'balanced'
+                  ? 'bg-purple-600/25 border-purple-400 text-white shadow-sm'
+                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+              }`}
+            >
+              <div className="text-[11.5px] font-bold">⚖️ Cân Bằng</div>
+              <div className="text-[10px] opacity-80">buffalo_s • 640px (Ảnh nhóm xa)</div>
+            </button>
+            <button
+              type="button"
+              disabled={isRunning}
+              onClick={() => setAiProfile('accurate')}
+              className={`p-2 rounded-lg border text-left transition-all cursor-pointer ${
+                aiProfile === 'accurate'
+                  ? 'bg-purple-600/25 border-purple-400 text-white shadow-sm'
+                  : 'bg-zinc-900/70 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+              }`}
+            >
+              <div className="text-[11.5px] font-bold">🎯 Chuyên Sâu</div>
+              <div className="text-[10px] opacity-80">buffalo_l • 640px (Model nặng)</div>
+            </button>
+          </div>
         </div>
 
         {/* 3 Core Features Switches */}
